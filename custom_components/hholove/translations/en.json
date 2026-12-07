@@ -101,7 +101,7 @@
       "fields": {
         "device_id": {
           "name": "Litter box",
-          "description": "The Tuya device connected through HHOLOVE."
+          "description": "The HHOLOVE device linked to your Tuya Smart litter box."
         },
         "confirm": {
           "name": "Confirm factory reset",

@@ -56,16 +56,25 @@ async def async_setup_entry(
     """Set up one account and its entities."""
     if CONF_TUYA_ENTRY in entry.data:
         registry = dr.async_get(hass)
-        device = registry.async_get_device_by_identifier(
-            ("tuya", entry.data[CONF_DEVICE_ID]), entry.data[CONF_TUYA_ENTRY]
+        tuya_identifier = ("tuya", entry.data[CONF_DEVICE_ID])
+        tuya_device = registry.async_get_device_by_identifier(
+            tuya_identifier, entry.data[CONF_TUYA_ENTRY]
         )
-        if device is None:
+        if tuya_device is None:
             raise ConfigEntryNotReady("The existing Tuya litter box is unavailable")
-        coordinator = TuyaCoordinator(hass, entry, device)
+        coordinator = TuyaCoordinator(hass, entry)
         await coordinator.async_config_entry_first_refresh()
+        # Home Assistant links devices in different config entries by shared identifiers.
+        coordinator.device = registry.async_get_or_create(
+            config_entry_id=entry.entry_id,
+            identifiers={tuya_identifier},
+            manufacturer="HHOLOVE",
+            model="Open-Top L1",
+            name=entry.title,
+        )
         entry.runtime_data = coordinator
         await hass.config_entries.async_forward_entry_setups(entry, TUYA_PLATFORMS)
-        hide_legacy_package_entities(hass, entry, device)
+        hide_legacy_package_entities(hass, entry, tuya_device)
         coordinator.start(entry)
         return True
 

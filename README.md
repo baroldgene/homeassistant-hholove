@@ -9,7 +9,7 @@ Use Home Assistant 2026.12 or later. Install HHOLOVE through HACS or copy `custo
 1. Keep the L1 paired in Tuya Smart and add it to Home Assistant's built-in Tuya integration.
 2. In **Settings → Devices & services → Add integration**, select **HHOLOVE**.
 3. Choose **Local control** to use the LAN key from the existing Tuya entry. HHOLOVE finds the device automatically when there is one L1. If local discovery cannot reach it, enter its private IPv4 address. Choose **Tuya Smart Control API key** to use the cloud instead, then enter your [Smart Control key](https://tuya.ai/developer).
-4. Open the existing Tuya device page. HHOLOVE adds **Clean**, **Empty**, status, connectivity, alarms, settings, and activity to that page. To change connection methods, open the HHOLOVE entry and select **Reconfigure**.
+4. Open the HHOLOVE device page for **Clean**, **Empty**, status, connectivity, alarms, settings, and activity. Home Assistant shows a **Linked devices** link between the HHOLOVE and Tuya device pages. To change connection methods, open the HHOLOVE entry and select **Reconfigure**.
 
 The local connection reads the box directly, listens for LAN reports, and polls every 30 seconds as a fallback. Home Assistant must be able to reach the litter box on TCP port 6668. Smart Control uses Tuya push updates and polls every five minutes as a fallback. Use **Refresh data** on the device page to fetch current readings on demand through the configured connection. Settings include clumping delay, sleep schedule, child lock, kitten mode, indicator, buzzer, automatic homing, and waste-bin reminders. The separate **HHOLOVE: Factory reset L1** action requires explicit confirmation.
 

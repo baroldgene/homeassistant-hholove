@@ -1,4 +1,4 @@
-"""Native model-specific entities attached to the existing Tuya device."""
+"""Native entities for the Tuya Smart-paired L1."""
 
 from collections.abc import Callable
 from datetime import time
@@ -62,7 +62,7 @@ TIMES = {
 
 
 class L1Entity(CoordinatorEntity[TuyaCoordinator]):
-    """An entity whose device is owned by Home Assistant's Tuya entry."""
+    """An entity on the HHOLOVE device page."""
 
     _attr_has_entity_name = True
 

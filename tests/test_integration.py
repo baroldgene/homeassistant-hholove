@@ -494,8 +494,8 @@ async def test_persistent_auth_failure_reauthenticates_same_entry(
     assert hass.states.get(CONNECTIVITY).state == "on"
 
 
-async def test_tuya_companion_attaches_to_existing_device(hass, aioclient_mock):
-    """The new setup uses one device page and sends Clean via Smart Control."""
+async def test_tuya_companion_registers_a_linked_device(hass, aioclient_mock):
+    """HHOLOVE owns its device page and sends Clean via Smart Control."""
     from asyncio import Event
     from unittest.mock import patch
 
@@ -571,9 +571,16 @@ async def test_tuya_companion_attaches_to_existing_device(hass, aioclient_mock):
         entry = result["result"]
         assert entry.state is ConfigEntryState.LOADED
 
+        hholove_device = entry.runtime_data.device
+        assert hholove_device.config_entry_id == entry.entry_id
+        assert hholove_device.id != device.id
+        linked_devices = dr.async_get(hass).async_get_devices(
+            identifiers={("tuya", device_id)}
+        )
+        assert {linked.id for linked in linked_devices} == {device.id, hholove_device.id}
         entities = er.async_entries_for_config_entry(registry, entry.entry_id)
-        assert {entity.device_id for entity in entities} == {device.id}
-        assert len(dr.async_get(hass).devices) == 1
+        assert {entity.device_id for entity in entities} == {hholove_device.id}
+        assert registry.async_get(tuya_status.entity_id).device_id == device.id
         assert registry.async_get(tuya_status.entity_id).hidden_by is None
         old = registry.async_get(former_button.entity_id)
         assert (
@@ -684,11 +691,22 @@ async def test_tuya_companion_attaches_to_existing_device(hass, aioclient_mock):
         assert registry.async_get(former_button.entity_id).device_id is None
         assert await hass.config_entries.async_setup(entry.entry_id)
         await hass.async_block_till_done()
+        assert entry.runtime_data.device.id == hholove_device.id
         assert hass.states.get(by_key["daily_visits"]).state == "2"
         assert hass.states.get(visit_event).state == visit.state
         assert hass.states.get(cleaning_event).state == cleaning.state
         last_visit = hass.states.get(by_key["last_visit"])
         assert last_visit.attributes["timestamp_source"] == "observed_at"
+        requests_before_reset = aioclient_mock.call_count
+        await hass.services.async_call(
+            DOMAIN,
+            "factory_reset",
+            {"device_id": hholove_device.id, "confirm": True},
+            blocking=True,
+        )
+        assert aioclient_mock.mock_calls[requests_before_reset][2] == {
+            "properties": '{"reset": true}'
+        }
         assert await hass.config_entries.async_unload(entry.entry_id)
         tuya_entry._async_set_state(hass, ConfigEntryState.NOT_LOADED, None)
 
@@ -739,8 +757,12 @@ async def test_tuya_single_existing_visit_is_a_saved_observation(hass, monkeypat
     )
     monkeypatch.setattr(tuya, "build_clients", lambda *_: (client, None))
     entry = MockConfigEntry(domain=DOMAIN, state=ConfigEntryState.SETUP_IN_PROGRESS)
-    coordinator = tuya.TuyaCoordinator(hass, entry, None)
+    entry.add_to_hass(hass)
+    coordinator = tuya.TuyaCoordinator(hass, entry)
     await coordinator.async_config_entry_first_refresh()
+    coordinator.device = dr.async_get(hass).async_get_or_create(
+        config_entry_id=entry.entry_id, identifiers={("tuya", client.device_id)}
+    )
     by_key = {sensor.key: sensor for sensor in sensors(coordinator)}
     assert by_key["average_visit_duration"].native_value == 32
     assert (
@@ -748,7 +770,7 @@ async def test_tuya_single_existing_visit_is_a_saved_observation(hass, monkeypat
     )
     await coordinator.stop()
 
-    coordinator = tuya.TuyaCoordinator(hass, entry, None)
+    coordinator = tuya.TuyaCoordinator(hass, entry)
     await coordinator.async_config_entry_first_refresh()
     assert coordinator.today_visits == [32]
     await coordinator.stop()
@@ -838,8 +860,11 @@ async def test_tuya_local_uses_the_existing_key_with_no_setup_fields(
         assert entry.state is ConfigEntryState.LOADED
         assert "tuya_api_key" not in entry.data and "local_host" not in entry.data
         assert fake_key not in str(entry.data)
+        hholove_device = entry.runtime_data.device
+        assert hholove_device.id != device.id
+        assert hholove_device.identifiers == device.identifiers
         entities = er.async_entries_for_config_entry(er.async_get(hass), entry.entry_id)
-        assert {entity.device_id for entity in entities} == {device.id}
+        assert {entity.device_id for entity in entities} == {hholove_device.id}
         by_key = {
             entity.unique_id.removeprefix(f"tuya_{device_id}_"): entity.entity_id
             for entity in entities

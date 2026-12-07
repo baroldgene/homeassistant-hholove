@@ -1,4 +1,4 @@
-"""Run the L1 on its existing Tuya device page."""
+"""Coordinate an L1 paired with Tuya Smart."""
 
 import asyncio
 import logging
@@ -156,9 +156,9 @@ def build_clients(
 class TuyaCoordinator(DataUpdateCoordinator[dict]):
     """Share Smart Control state, commands and activity across the L1's entities."""
 
-    def __init__(
-        self, hass: HomeAssistant, entry: TuyaConfigEntry, device: dr.DeviceEntry
-    ) -> None:
+    device: dr.DeviceEntry
+
+    def __init__(self, hass: HomeAssistant, entry: TuyaConfigEntry) -> None:
         super().__init__(
             hass,
             _LOGGER,
@@ -170,7 +170,6 @@ class TuyaCoordinator(DataUpdateCoordinator[dict]):
                 else timedelta(minutes=5)
             ),
         )
-        self.device = device
         self.client, self.project = build_clients(hass, entry.data)
         self.zone = ZoneInfo(hass.config.time_zone)
         self.store = Store(hass, 1, f"{DOMAIN}.tuya_activity.{entry.entry_id}")

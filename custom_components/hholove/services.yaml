@@ -4,7 +4,9 @@ factory_reset:
       required: true
       selector:
         device:
-          integration: tuya
+          filter:
+            - integration: hholove
+              model: Open-Top L1
     confirm:
       required: true
       selector:
