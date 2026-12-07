@@ -27,7 +27,6 @@ from .tuya import (
     reported_average_visit_duration,
     reported_visit_count,
 )
-from .tuya_lan import LocalControl
 
 STATUS = {
     "satnd_by": "standby",
@@ -151,7 +150,7 @@ class L1Time(L1Entity, TimeEntity):
 
 
 class L1BinarySensor(L1Entity, BinarySensorEntity):
-    """Read a cloud connectivity flag or one alarm bit."""
+    """Read the local connection state or one alarm bit."""
 
     def __init__(self, coordinator, key, name, bit=None) -> None:
         super().__init__(coordinator, key, name)
@@ -428,13 +427,6 @@ def sensors(coordinator: TuyaCoordinator) -> list[L1Sensor]:
         ),
         L1Sensor(
             coordinator,
-            "firmware",
-            "Firmware",
-            lambda c: _text(c, "firmware"),
-            diagnostic=True,
-        ),
-        L1Sensor(
-            coordinator,
             "serial_number",
             "Serial number",
             lambda c: _text(c, "sn"),
@@ -469,13 +461,7 @@ def sensors(coordinator: TuyaCoordinator) -> list[L1Sensor]:
 
 def binary_sensors(coordinator: TuyaCoordinator) -> list[L1BinarySensor]:
     return [
-        L1BinarySensor(
-            coordinator,
-            "online",
-            "Local connectivity"
-            if isinstance(coordinator.client, LocalControl)
-            else "Cloud connectivity",
-        ),
+        L1BinarySensor(coordinator, "online", "Local connectivity"),
         *(
             L1BinarySensor(coordinator, f"alarm_{bit}", name, bit)
             for bit, name in ALARM_NAMES.items()

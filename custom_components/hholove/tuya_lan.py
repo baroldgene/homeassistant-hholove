@@ -13,7 +13,6 @@ from homeassistant.core import HomeAssistant
 from tinytuya import scanner
 
 from .const import L1_PRODUCT_ID
-from .tuya_api import TuyaError
 
 DP_CODES = (
     "clumping_duration",
@@ -51,12 +50,12 @@ _PROTOCOL_LOG = logging.getLogger(f"{__name__}.protocol")
 _PROTOCOL_LOG.disabled = True
 
 
-class LocalKeyUnavailable(TuyaError):
-    """The built-in integration did not provide a usable LAN key."""
+class LocalConnectionError(Exception):
+    """The local device could not be reached or did not respond as expected."""
 
 
-class LocalConnectionError(TuyaError):
-    """The device could not be reached or authenticated over the LAN."""
+class LocalKeyUnavailable(LocalConnectionError):
+    """The built-in Tuya integration has no usable key for the device."""
 
 
 class _L1Device(tinytuya.Device):
@@ -82,7 +81,7 @@ def private_address(value: object) -> str | None:
 
 
 def normalize_dps(response: object) -> dict:
-    """Translate numeric L1 datapoints to the names shared with Smart Control."""
+    """Translate numeric L1 datapoints to the names used by the entities."""
     if not isinstance(response, dict) or "Err" in response or "Error" in response:
         return {}
     values = response.get("dps")
@@ -283,7 +282,7 @@ class LocalControl:
 
     async def command(self, code: str, value: bool | int) -> None:
         if code not in _BY_CODE:
-            raise TuyaError("Unknown local litter box property")
+            raise LocalConnectionError("Unknown local litter box property")
         try:
             await self.hass.async_add_executor_job(self._send, code, value)
         except (OSError, ValueError):
@@ -312,7 +311,7 @@ class LocalControl:
                 return time_ns() // 1_000_000, properties
             return None
 
-    async def events(self) -> AsyncIterator[dict | None]:
+    async def events(self) -> AsyncIterator[tuple[int, dict] | None]:
         """Receive unsolicited datapoints, never count a snapshot as a visit."""
         if self._socket is None:
             await self.snapshot()
@@ -325,16 +324,7 @@ class LocalControl:
                     "Could not read local litter box updates"
                 ) from None
             if report is not None:
-                timestamp, properties = report
-                yield {
-                    "eventType": "devicePropertyChange",
-                    "data": {
-                        "status": [
-                            {"code": code, "value": value, "time": timestamp}
-                            for code, value in properties.items()
-                        ]
-                    },
-                }
+                yield report
             else:
                 await asyncio.sleep(0.1)
 
