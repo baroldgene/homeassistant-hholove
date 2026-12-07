@@ -531,6 +531,13 @@ async def test_tuya_companion_attaches_to_existing_device(hass, aioclient_mock):
     former_button = registry.async_get_or_create(
         "button", "template", "hholove_l1_tuya_clean"
     )
+    tuya_status = registry.async_get_or_create(
+        "sensor",
+        "tuya",
+        f"tuya.{device_id}status",
+        device_id=device.id,
+        config_entry=tuya_entry,
+    )
 
     async def idle_events(client):
         await Event().wait()
@@ -558,6 +565,7 @@ async def test_tuya_companion_attaches_to_existing_device(hass, aioclient_mock):
         entities = er.async_entries_for_config_entry(registry, entry.entry_id)
         assert {entity.device_id for entity in entities} == {device.id}
         assert len(dr.async_get(hass).devices) == 1
+        assert registry.async_get(tuya_status.entity_id).hidden_by is None
         old = registry.async_get(former_button.entity_id)
         assert (
             old.device_id == device.id

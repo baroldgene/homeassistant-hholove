@@ -9,7 +9,7 @@ from homeassistant.helpers import device_registry as dr
 
 from .const import CONF_TUYA_ENTRY, DOMAIN
 from .coordinator import HholoveConfigEntry, HholoveCoordinator
-from .tuya import TuyaConfigEntry, TuyaCoordinator, hide_legacy_entities
+from .tuya import TuyaConfigEntry, TuyaCoordinator, hide_legacy_package_entities
 
 PLATFORMS = (Platform.SENSOR, Platform.BINARY_SENSOR)
 TUYA_PLATFORMS = (
@@ -65,7 +65,7 @@ async def async_setup_entry(
         await coordinator.async_config_entry_first_refresh()
         entry.runtime_data = coordinator
         await hass.config_entries.async_forward_entry_setups(entry, TUYA_PLATFORMS)
-        hide_legacy_entities(hass, entry, device)
+        hide_legacy_package_entities(hass, entry, device)
         coordinator.start(entry)
         return True
 

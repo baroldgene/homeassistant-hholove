@@ -414,19 +414,14 @@ class TuyaCoordinator(DataUpdateCoordinator[dict]):
 
 
 @callback
-def hide_legacy_entities(
+def hide_legacy_package_entities(
     hass: HomeAssistant, entry: TuyaConfigEntry, device: dr.DeviceEntry
 ) -> None:
-    """Hide superseded entities from the device page while preserving their IDs."""
+    """Hide superseded YAML package entities while preserving their IDs."""
+    if not entry.data.get(CONF_HIDE_LEGACY):
+        return
+
     registry = er.async_get(hass)
-    native = {
-        "status",
-        "fault_full_fault",
-        "fault_box_out",
-        "excretion_times_day",
-        "excretion_time_day",
-        "manual_clean",
-    }
     package = {
         "hholove_l1_tuya_clean",
         "hholove_l1_tuya_empty",
@@ -434,24 +429,14 @@ def hide_legacy_entities(
         "hholove_l1_tuya_cloud_bag_full",
         "hholove_l1_tuya_cloud_cover_off",
     }
-    prefix = f"tuya.{entry.data[CONF_DEVICE_ID]}"
     hidden = []
     for entity in list(registry.entities.values()):
-        if entity.hidden_by is not None:
-            continue
-        from_tuya = (
-            entity.platform == "tuya"
-            and entity.device_id == device.id
-            and entity.unique_id.startswith(prefix)
-            and entity.unique_id[len(prefix) :] in native
-        )
-        from_package = (
-            entry.data.get(CONF_HIDE_LEGACY)
+        if (
+            entity.hidden_by is None
             and entity.platform in {"template", "rest"}
             and entity.device_id in (None, device.id)
             and entity.unique_id in package
-        )
-        if from_tuya or from_package:
+        ):
             registry.async_update_entity(
                 entity.entity_id,
                 device_id=device.id,
