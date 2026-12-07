@@ -10,6 +10,7 @@ import pytest
 from homeassistant.config_entries import SOURCE_REAUTH, SOURCE_USER, ConfigEntryState
 from homeassistant.const import CONF_EMAIL, CONF_PASSWORD
 from homeassistant.data_entry_flow import FlowResultType
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
@@ -498,6 +499,8 @@ async def test_tuya_companion_attaches_to_existing_device(hass, aioclient_mock):
     from asyncio import Event
     from unittest.mock import patch
 
+    from custom_components.hholove.tuya_api import TuyaError
+
     now = dt_util.utcnow()
     device_id = "synthetic_l1"
     base = f"https://openapi.tuyaus.com/v1.0/end-user/devices/{device_id}"
@@ -631,12 +634,13 @@ async def test_tuya_companion_attaches_to_existing_device(hass, aioclient_mock):
         coordinator = entry.runtime_data
         visit_event = by_key["cat_toileting_record"]
         cleaning_event = by_key["completion_of_cleaning"]
+        refresh_target = {"entity_id": by_key["refresh_data"]}
         reported_visit = hass.states.get(visit_event).state
         reported_cleaning = hass.states.get(cleaning_event).state
         snapshot = dict(coordinator.data)
         with patch.object(
             coordinator.client, "snapshot", AsyncMock(side_effect=snapshot.copy)
-        ):
+        ) as read:
             await coordinator.async_refresh()
             assert hass.states.get(visit_event).state == reported_visit
             assert hass.states.get(cleaning_event).state == reported_cleaning
@@ -645,7 +649,9 @@ async def test_tuya_companion_attaches_to_existing_device(hass, aioclient_mock):
                 cat_toileting_record="AC0AAA==",
                 completion_of_cleaning="0automatic_cleaning",
             )
-            await coordinator.async_refresh()
+            await hass.services.async_call(
+                "button", "press", refresh_target, blocking=True
+            )
 
             visit = hass.states.get(visit_event)
             assert visit.state != reported_visit
@@ -662,6 +668,17 @@ async def test_tuya_companion_attaches_to_existing_device(hass, aioclient_mock):
             await coordinator.async_refresh()
             assert hass.states.get(visit_event).state == visit.state
             assert hass.states.get(cleaning_event).state == cleaning.state
+
+            read.side_effect = [TuyaError("Test snapshot unavailable"), snapshot.copy()]
+            with pytest.raises(HomeAssistantError, match="Could not refresh data"):
+                await hass.services.async_call(
+                    "button", "press", refresh_target, blocking=True
+                )
+            assert hass.states.get(by_key["status"]).state == "unavailable"
+            await hass.services.async_call(
+                "button", "press", refresh_target, blocking=True
+            )
+            assert hass.states.get(by_key["status"]).state == "standby"
 
         assert await hass.config_entries.async_unload(entry.entry_id)
         assert registry.async_get(former_button.entity_id).device_id is None
@@ -890,7 +907,11 @@ async def test_tuya_local_uses_the_existing_key_with_no_setup_fields(
         assert hass.states.get(by_key["cat_toileting_record"]).state == first_visit.state
 
         opened[-1][0].status.return_value["dps"].update({"105": 2, "106": 39})
-        await coordinator.async_refresh()
+        reads = opened[-1][0].status.call_count
+        await hass.services.async_call(
+            "button", "press", {"entity_id": by_key["refresh_data"]}, blocking=True
+        )
+        assert opened[-1][0].status.call_count == reads + 1
         second_visit = hass.states.get(by_key["cat_toileting_record"])
         assert second_visit.state != first_visit.state
         assert "duration_seconds" not in second_visit.attributes
