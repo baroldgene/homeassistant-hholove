@@ -2,9 +2,16 @@
 
 HHOLOVE is a custom integration for the HHOLOVE / ABRCT Open-Top L1 automatic litter box.
 
-## Set up a Tuya Smart-paired L1
+## Install HHOLOVE
 
-Use Home Assistant 2026.12 or later. Install HHOLOVE through HACS or copy `custom_components/hholove` into your Home Assistant configuration folder, then restart Home Assistant to load the new version.
+Use Home Assistant 2026.12.0 or later.
+
+- **Marketplace** — Open **Settings → Marketplace → Add from link**. Add `https://github.com/baroldgene/homeassistant-hholove`, then install **HHOLOVE**.
+- **Manual** — Copy `custom_components/hholove` into the `custom_components` directory in your Home Assistant configuration folder. The manifest should be at `config/custom_components/hholove/manifest.json`.
+
+Restart Home Assistant after installation.
+
+## Set up a Tuya Smart-paired L1
 
 1. Keep the L1 paired in Tuya Smart and add it to Home Assistant's built-in Tuya integration.
 2. In **Settings → Devices & services → Add integration**, select **HHOLOVE**.
@@ -22,10 +29,7 @@ To import older activity, link your Tuya Smart account to a [Tuya Developer Plat
 ## Set up a HHOLOVE app-paired L1
 
 1. Pair the L1 with your account in the HHOLOVE app.
-2. Install the integration using one of these methods.
-   - **HACS** — Open **HACS → ⋮ → Custom repositories**, add `https://github.com/baroldgene/homeassistant-hholove` as an **Integration**, then download **HHOLOVE**.
-   - **Manual** — Copy `custom_components/hholove` from this repository into the `custom_components` directory in your Home Assistant configuration folder. The manifest should be at `config/custom_components/hholove/manifest.json`.
-3. Restart Home Assistant. Go to **Settings → Devices & services → Add integration**, select **HHOLOVE**, and enter the owner account’s email and password.
+2. Go to **Settings → Devices & services → Add integration**, select **HHOLOVE**, and enter the owner account’s email and password.
 
 Home Assistant stores the email and password in the config entry. If token renewal cannot recover an expired session, the integration signs in once with those credentials. Cloud session tokens are held in memory.
 
