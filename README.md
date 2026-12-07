@@ -1,6 +1,12 @@
-# HHOLOVE for Home Assistant
+# HHOLOVE Litter Box for Home Assistant
 
-Add your HHOLOVE / ABRCT Open-Top L1 automatic litter box to Home Assistant. Start a clean, change settings, and see activity from one HHOLOVE device page. HHOLOVE talks directly to your litter box over your home network.
+This Home Assistant integration is for the HHOLOVE automatic litter box. It connects over your home network so you can start a clean, change settings, and see activity from one device page.
+
+## Supported HHOLOVE devices
+
+| Brand | Model | Device type |
+| --- | --- | --- |
+| HHOLOVE / ABRCT | Open-Top L1 | Automatic litter box |
 
 ## Install HHOLOVE
 
