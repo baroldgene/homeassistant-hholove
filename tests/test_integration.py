@@ -260,7 +260,7 @@ async def test_tuya_single_existing_visit_is_a_saved_observation(hass, monkeypat
 
 async def test_tuya_local_uses_the_existing_key_with_no_setup_fields(hass, monkeypatch):
     """Local setup uses the mapped Tuya device, with writes only after a button press."""
-    from asyncio import Event
+    from asyncio import Event, wait_for
     from unittest.mock import MagicMock
 
     from homeassistant.config_entries import SOURCE_RECONFIGURE
@@ -376,8 +376,13 @@ async def test_tuya_local_uses_the_existing_key_with_no_setup_fields(hass, monke
         assert coordinator._unsub_refresh is scheduled_refresh
         coordinator._publish()
         assert coordinator._unsub_refresh is scheduled_refresh
-        async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=31))
-        await hass.async_block_till_done()
+        refreshed = Event()
+        unsubscribe = coordinator.async_add_listener(refreshed.set)
+        try:
+            async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=31))
+            await wait_for(refreshed.wait(), timeout=5)
+        finally:
+            unsubscribe()
         assert hass.states.get(by_key["lock"]).state == "on"
         assert hass.states.get(by_key["daily_visits"]).state == "1"
         assert hass.states.get(by_key["last_visit_duration"]).state == "27"

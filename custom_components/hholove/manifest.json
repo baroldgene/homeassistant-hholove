@@ -2,12 +2,12 @@
   "domain": "hholove",
   "name": "HHOLOVE",
   "after_dependencies": ["tuya"],
-  "codeowners": [],
+  "codeowners": ["@baroldgene"],
   "config_flow": true,
   "documentation": "https://github.com/baroldgene/homeassistant-hholove",
   "integration_type": "hub",
   "iot_class": "local_push",
   "issue_tracker": "https://github.com/baroldgene/homeassistant-hholove/issues",
   "requirements": ["tinytuya==1.21.2"],
-  "version": "0.4.1"
+  "version": "0.4.2"
 }
