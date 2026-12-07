@@ -743,7 +743,15 @@ async def test_tuya_local_uses_the_existing_key_with_no_setup_fields(
     def open_device(*args, **kwargs):
         socket = MagicMock(real_local_key=fake_key.encode(), cmd_retcode=0)
         socket.status.return_value = {
-            "dps": {"108": "satnd_by", "109": False, "111": 0, "114": False, "105": 0}
+            "dps": {
+                "105": 0,
+                "106": 0,
+                "108": "satnd_by",
+                "109": False,
+                "111": 0,
+                "114": False,
+                "117": 0,
+            }
         }
         opened.append((socket, args, kwargs))
         return socket
@@ -791,7 +799,15 @@ async def test_tuya_local_uses_the_existing_key_with_no_setup_fields(
         assert hass.states.get(by_key["status"]).state == "standby"
         assert hass.states.get(by_key["reported_visit_count"]).state == "0"
         assert hass.states.get(by_key["daily_visits"]).state == "0"
+        assert hass.states.get(by_key["last_visit_duration"]).state == "0"
         assert hass.states.get(by_key["last_visit"]).state == "unknown"
+        visit_event = hass.states.get(by_key["cat_toileting_record"])
+        assert visit_event.attributes["reported_visit_count"] == 0
+        assert visit_event.attributes["last_reported_duration_seconds"] == 0
+        assert hass.states.get(by_key["reported_cleaning_type"]).state == "automatic"
+        cleaning_event = hass.states.get(by_key["completion_of_cleaning"])
+        assert cleaning_event.attributes["last_reported_cleaning_type"] == "automatic"
+        assert cleaning_event.state == "unknown"
         assert len(opened) == 2
         for socket, args, kwargs in opened:
             assert args == (device_id, "192.168.10.50", fake_key)
@@ -800,7 +816,9 @@ async def test_tuya_local_uses_the_existing_key_with_no_setup_fields(
 
         coordinator = entry.runtime_data
         scheduled_refresh = coordinator._unsub_refresh
-        opened[-1][0].status.return_value["dps"].update({"109": True, "114": True})
+        opened[-1][0].status.return_value["dps"].update(
+            {"105": 2, "106": 27, "109": True, "114": True}
+        )
         coordinator._on_event(
             {
                 "eventType": "devicePropertyChange",
@@ -815,6 +833,9 @@ async def test_tuya_local_uses_the_existing_key_with_no_setup_fields(
         async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=31))
         await hass.async_block_till_done()
         assert hass.states.get(by_key["lock"]).state == "on"
+        assert hass.states.get(by_key["daily_visits"]).state == "2"
+        assert hass.states.get(by_key["last_visit_duration"]).state == "27"
+        assert hass.states.get(by_key["cat_toileting_record"]).state == "unknown"
         opened[-1][0].set_value.assert_not_called()
 
         await hass.services.async_call(

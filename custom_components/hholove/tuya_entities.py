@@ -241,12 +241,14 @@ def _timestamp(coordinator: TuyaCoordinator, *, cleaned=False):
 
 
 def _visits(coordinator: TuyaCoordinator) -> int | None:
+    if (
+        coordinator.last_update_success
+        and coordinator.data.get("online") is True
+        and (reported := _reported_visit_count(coordinator)) is not None
+    ):
+        return reported
     samples = coordinator.today_visits
-    if samples or coordinator.today_complete:
-        return len(samples)
-    if coordinator.last_update_success and coordinator.data.get("online") is True:
-        return _integer(coordinator, "cleaning_count", 0, 0)
-    return None
+    return len(samples) if samples or coordinator.today_complete else None
 
 
 def _average(coordinator: TuyaCoordinator) -> float | None:
@@ -271,6 +273,8 @@ def _reported_cleaning_type(coordinator: TuyaCoordinator) -> str | None:
 def _last_visit_duration(coordinator: TuyaCoordinator) -> int | None:
     if visit := decode_visit(coordinator.data.get("cat_toileting_record")):
         return visit[0]
+    if (reported := _reported_visit_duration(coordinator)) is not None:
+        return reported
     return _latest_value(coordinator, "cat_toileting_record")
 
 
@@ -287,6 +291,14 @@ def _integer(
     return value if type(value) is int and minimum <= value <= maximum else None
 
 
+def _reported_visit_count(coordinator: TuyaCoordinator) -> int | None:
+    return _integer(coordinator, "cleaning_count", 0, 60)
+
+
+def _reported_visit_duration(coordinator: TuyaCoordinator) -> int | None:
+    return _integer(coordinator, "cleaning_duration", 0, 1800)
+
+
 class L1ActivityEvent(L1Entity, EventEntity):
     """Expose newly observed activity as a native Home Assistant event entity."""
 
@@ -301,8 +313,12 @@ class L1ActivityEvent(L1Entity, EventEntity):
     @property
     def extra_state_attributes(self):
         if self.key == "cat_toileting_record":
-            if visit := decode_visit(self.value):
-                return {"last_reported_duration_seconds": visit[0]}
+            attributes = {}
+            if (count := _reported_visit_count(self.coordinator)) is not None:
+                attributes["reported_visit_count"] = count
+            if (duration := _last_visit_duration(self.coordinator)) is not None:
+                attributes["last_reported_duration_seconds"] = duration
+            return attributes or None
         elif kind := _reported_cleaning_type(self.coordinator):
             return {"last_reported_cleaning_type": kind}
         return None
@@ -400,14 +416,14 @@ def sensors(coordinator: TuyaCoordinator) -> list[L1Sensor]:
             coordinator,
             "reported_visit_count",
             "Reported visit count",
-            lambda c: _integer(c, "cleaning_count", 0, 60),
+            _reported_visit_count,
             diagnostic=True,
         ),
         L1Sensor(
             coordinator,
             "reported_visit_duration",
             "Reported visit duration",
-            lambda c: _integer(c, "cleaning_duration", 1, 1800),
+            _reported_visit_duration,
             device_class=SensorDeviceClass.DURATION,
             unit=UnitOfTime.SECONDS,
             diagnostic=True,
