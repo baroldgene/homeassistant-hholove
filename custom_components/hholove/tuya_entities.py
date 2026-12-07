@@ -242,7 +242,11 @@ def _timestamp(coordinator: TuyaCoordinator, *, cleaned=False):
 
 def _visits(coordinator: TuyaCoordinator) -> int | None:
     samples = coordinator.today_visits
-    return len(samples) if samples or coordinator.today_complete else None
+    if samples or coordinator.today_complete:
+        return len(samples)
+    if coordinator.last_update_success and coordinator.data.get("online") is True:
+        return _integer(coordinator, "cleaning_count", 0, 0)
+    return None
 
 
 def _average(coordinator: TuyaCoordinator) -> float | None:
@@ -306,11 +310,16 @@ class L1ActivityEvent(L1Entity, EventEntity):
     @callback
     def _handle_coordinator_update(self) -> None:
         sample = self.coordinator.latest(self.key)
+        time_attr = "occurred_at"
+        observed = self.coordinator.observed_activity.get(self.key)
+        if observed is not None and (sample is None or observed[0] > sample[0]):
+            sample = observed
+            time_attr = "observed_at"
         if sample is not None and sample[0] > self._last_time:
             timestamp, value = sample
             self._last_time = timestamp
             data = {
-                "occurred_at": dt_util.utc_from_timestamp(timestamp / 1000).isoformat()
+                time_attr: dt_util.utc_from_timestamp(timestamp / 1000).isoformat()
             }
             if self.key == "cat_toileting_record":
                 data["duration_seconds"] = value

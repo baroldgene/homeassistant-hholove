@@ -627,11 +627,48 @@ async def test_tuya_companion_attaches_to_existing_device(hass, aioclient_mock):
             hass.states.get(by_key["daily_visits"]).attributes["complete_today"]
             is False
         )
+
+        coordinator = entry.runtime_data
+        visit_event = by_key["cat_toileting_record"]
+        cleaning_event = by_key["completion_of_cleaning"]
+        reported_visit = hass.states.get(visit_event).state
+        reported_cleaning = hass.states.get(cleaning_event).state
+        snapshot = dict(coordinator.data)
+        with patch.object(
+            coordinator.client, "snapshot", AsyncMock(side_effect=snapshot.copy)
+        ):
+            await coordinator.async_refresh()
+            assert hass.states.get(visit_event).state == reported_visit
+            assert hass.states.get(cleaning_event).state == reported_cleaning
+
+            snapshot.update(
+                cat_toileting_record="AC0AAA==",
+                completion_of_cleaning="0automatic_cleaning",
+            )
+            await coordinator.async_refresh()
+
+            visit = hass.states.get(visit_event)
+            assert visit.state != reported_visit
+            assert visit.attributes["duration_seconds"] == 45
+            assert "observed_at" in visit.attributes
+            assert "occurred_at" not in visit.attributes
+            cleaning = hass.states.get(cleaning_event)
+            assert cleaning.state != reported_cleaning
+            assert cleaning.attributes["event_type"] == "automatic"
+            assert "observed_at" in cleaning.attributes
+            assert hass.states.get(by_key["daily_visits"]).state == "1"
+
+            await coordinator.async_refresh()
+            assert hass.states.get(visit_event).state == visit.state
+            assert hass.states.get(cleaning_event).state == cleaning.state
+
         assert await hass.config_entries.async_unload(entry.entry_id)
         assert registry.async_get(former_button.entity_id).device_id is None
         assert await hass.config_entries.async_setup(entry.entry_id)
         await hass.async_block_till_done()
         assert hass.states.get(by_key["daily_visits"]).state == "1"
+        assert hass.states.get(visit_event).state == visit.state
+        assert hass.states.get(cleaning_event).state == cleaning.state
         assert await hass.config_entries.async_unload(entry.entry_id)
         tuya_entry._async_set_state(hass, ConfigEntryState.NOT_LOADED, None)
 
@@ -753,6 +790,8 @@ async def test_tuya_local_uses_the_existing_key_with_no_setup_fields(
         }
         assert hass.states.get(by_key["status"]).state == "standby"
         assert hass.states.get(by_key["reported_visit_count"]).state == "0"
+        assert hass.states.get(by_key["daily_visits"]).state == "0"
+        assert hass.states.get(by_key["last_visit"]).state == "unknown"
         assert len(opened) == 2
         for socket, args, kwargs in opened:
             assert args == (device_id, "192.168.10.50", fake_key)

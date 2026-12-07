@@ -170,6 +170,9 @@ class TuyaCoordinator(DataUpdateCoordinator[dict]):
         self._push_revision: dict[str, int] = {}
         self._push_values: dict = {}
         self._push_times: dict[str, int] = {}
+        self._snapshot_started = 0
+        self._snapshot_activity: dict[str, object] = {}
+        self.observed_activity: dict[str, tuple[int, int | str]] = {}
         self._connected_since: int | None = None
         self._history_start: int | None = None
         self._history_end: int | None = None
@@ -294,6 +297,8 @@ class TuyaCoordinator(DataUpdateCoordinator[dict]):
             raise ConfigEntryAuthFailed(str(err)) from None
         except TuyaError as err:
             raise UpdateFailed(str(err)) from None
+        if data.get("online") is True:
+            self._observe_activity(data, started)
         data.update(
             {
                 code: self._push_values[code]
@@ -302,6 +307,32 @@ class TuyaCoordinator(DataUpdateCoordinator[dict]):
             }
         )
         return data
+
+    def _observe_activity(self, data: dict, started: int) -> None:
+        observed_at = self.timestamp(dt_util.utcnow())
+        for code in _ACTIVITY_CODES & data.keys():
+            value = data[code]
+            reading: int | str | None
+            if code == "cat_toileting_record":
+                visit = decode_visit(value)
+                reading = visit[0] if visit else None
+            else:
+                reading = cleaning_type(value)
+            if reading is None:
+                continue
+            had_value = code in self._snapshot_activity
+            previous = self._snapshot_activity.get(code)
+            self._snapshot_activity[code] = value
+            if not had_value or value == previous:
+                continue
+            revision = self._push_revision.get(code, 0)
+            if revision > started or (
+                revision > self._snapshot_started and self._push_values[code] == value
+            ):
+                continue
+            # A changed reading gives us a detection time, without adding to history.
+            self.observed_activity[code] = observed_at, reading
+        self._snapshot_started = started
 
     @callback
     def _publish(self, *_args) -> None:
