@@ -3,6 +3,7 @@
 from asyncio import Barrier, gather, timeout
 from datetime import datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
@@ -12,6 +13,7 @@ from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import (
     MockConfigEntry,
@@ -38,6 +40,7 @@ DEVICE = {
 VISITS = "sensor.hholove_litter_box_daily_visit_count"
 CONNECTIVITY = "binary_sensor.hholove_litter_box_cloud_connectivity"
 LAST_CLEANED = "sensor.hholove_litter_box_last_cleaned"
+STATUS = "sensor.hholove_litter_box_status"
 BOX_WITH_HISTORY = {**DEVICE, "deviceUuid": "mock-box-uuid"}
 
 
@@ -207,6 +210,61 @@ async def test_missing_data(hass, aioclient_mock, devices):
     await refresh(hass, entry)
     assert hass.states.get(VISITS).state == "unknown"
     assert hass.states.get(CONNECTIVITY).state == "unknown"
+
+
+async def test_status_uses_apk_values_from_matching_tuya_device(
+    hass, aioclient_mock, monkeypatch
+):
+    """Only a matching live Tuya device can supply the operating state."""
+    await setup_entry(hass, aioclient_mock, DEVICE)
+    state = hass.states.get(STATUS)
+    assert state.name == "HHOLOVE litter box Status"
+    assert state.state == "unknown"
+    assert state.attributes["device_class"] == "enum"
+    values = {
+        "satnd_by": "idle",
+        "clump": "clumping",
+        "clean": "cleaning",
+        "empty": "emptying",
+        "sleep": "sleep",
+        "cat_inside": "cat_inside",
+    }
+    assert state.attributes["options"] == list(values.values())
+
+    device = SimpleNamespace(
+        product_id="other-model", online=True, set_up=True, status={"state": "clean"}
+    )
+    manager = SimpleNamespace(device_map={"mock-box": device})
+    tuya_entry = SimpleNamespace(runtime_data=SimpleNamespace(manager=manager))
+    loaded_entries = hass.config_entries.async_loaded_entries
+    monkeypatch.setattr(
+        hass.config_entries,
+        "async_loaded_entries",
+        lambda domain: [tuya_entry] if domain == "tuya" else loaded_entries(domain),
+    )
+
+    async_dispatcher_send(hass, "tuya_entry_update_mock-box", ["state"], None)
+    await hass.async_block_till_done()
+    assert hass.states.get(STATUS).state == "unknown"
+
+    device.product_id = "uksandhg0oisxein"
+    for raw, expected in values.items():
+        device.status["state"] = raw
+        async_dispatcher_send(hass, "tuya_entry_update_mock-box", ["state"], None)
+        await hass.async_block_till_done()
+        assert hass.states.get(STATUS).state == expected
+
+    device.status["state"] = "unexpected"
+    async_dispatcher_send(hass, "tuya_entry_update_mock-box", ["state"], None)
+    await hass.async_block_till_done()
+    assert hass.states.get(STATUS).state == "unknown"
+
+    device.online = False
+    device.status["state"] = "clean"
+    async_dispatcher_send(hass, "tuya_entry_update_mock-box", None, None)
+    await hass.async_block_till_done()
+    assert hass.states.get(STATUS).state == "unknown"
+    assert aioclient_mock.call_count == 0
 
 
 async def test_last_cleaned_backfill_rollover_and_restore(
