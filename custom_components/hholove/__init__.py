@@ -14,6 +14,8 @@ from homeassistant.helpers import device_registry as dr
 from .const import CONF_TUYA_ENTRY, DOMAIN
 from .tuya import TuyaConfigEntry, TuyaCoordinator
 
+CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
+
 PLATFORMS = (
     Platform.SENSOR,
     Platform.BINARY_SENSOR,
