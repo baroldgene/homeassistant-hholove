@@ -46,8 +46,30 @@ _COMPLETIONS = {
     "2empty": "empty",
 }
 _ACTIVITY_CODES = {"cat_toileting_record", "completion_of_cleaning"}
+CLEANING_TYPES = tuple(_COMPLETIONS.values())
 
 type TuyaConfigEntry = ConfigEntry[TuyaCoordinator]
+
+
+def decode_visit(value: object) -> tuple[int, int] | None:
+    """Read the duration and raw weight from the L1's four-byte visit report."""
+    if not isinstance(value, str) or len(value) != 8:
+        return None
+    try:
+        raw = b64decode(value, validate=True)
+    except (Base64Error, ValueError):
+        return None
+    if len(raw) != 4:
+        return None
+    duration = int.from_bytes(raw[:2], "big")
+    if not 1 <= duration <= 1800:
+        return None
+    return duration, int.from_bytes(raw[2:], "big")
+
+
+def cleaning_type(value: object) -> str | None:
+    """Translate the L1's cleaning completion type."""
+    return _COMPLETIONS.get(value) if isinstance(value, str) else None
 
 
 def l1_devices(hass: HomeAssistant) -> dict[str, tuple[str, str, str]]:
@@ -213,25 +235,14 @@ class TuyaCoordinator(DataUpdateCoordinator[dict]):
         if code not in _ACTIVITY_CODES or time in self.activity[code]:
             return
         if code == "cat_toileting_record":
-            if not isinstance(value, str) or len(value) != 8:
+            if (visit := decode_visit(value)) is None:
                 return
-            try:
-                raw = b64decode(value, validate=True)
-            except (Base64Error, ValueError):
-                return
-            if len(raw) != 4:
-                return
-            # shortcut: the model gives the field order only, check duration byte order and weight units against an app visit.
-            duration = int.from_bytes(raw[:2], "big")
-            if not 1 <= duration <= 1800:
-                return
-            if weight := int.from_bytes(raw[2:], "big"):
+            duration, weight = visit
+            if weight:
                 self.activity["visit_weight_raw"][time] = weight
             value = duration
-        elif isinstance(value, str):
-            value = _COMPLETIONS.get(value)
         else:
-            return
+            value = cleaning_type(value)
         if value is not None:
             self.activity[code][time] = value
             self._activity_changed = True

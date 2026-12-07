@@ -19,7 +19,7 @@ from homeassistant.core import callback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.util import dt as dt_util
 
-from .tuya import TuyaCoordinator
+from .tuya import CLEANING_TYPES, TuyaCoordinator, cleaning_type, decode_visit
 from .tuya_lan import LocalControl
 
 STATUS = {
@@ -185,14 +185,15 @@ class L1Sensor(L1Entity, SensorEntity):
         unit=None,
         history=False,
         diagnostic=False,
+        options=None,
     ) -> None:
         super().__init__(coordinator, key, name)
         self.read = read
         self.history = history
         self._attr_device_class = device_class
         self._attr_native_unit_of_measurement = unit
-        if device_class is SensorDeviceClass.ENUM:
-            self._attr_options = list(STATUS.values())
+        if options is not None:
+            self._attr_options = options
         if diagnostic:
             self._attr_entity_category = EntityCategory.DIAGNOSTIC
 
@@ -259,6 +260,22 @@ def _latest_value(coordinator: TuyaCoordinator, code: str):
     return sample[1] if (sample := coordinator.latest(code)) else None
 
 
+def _reported_cleaning_type(coordinator: TuyaCoordinator) -> str | None:
+    return cleaning_type(coordinator.data.get("completion_of_cleaning"))
+
+
+def _last_visit_duration(coordinator: TuyaCoordinator) -> int | None:
+    if visit := decode_visit(coordinator.data.get("cat_toileting_record")):
+        return visit[0]
+    return _latest_value(coordinator, "cat_toileting_record")
+
+
+def _last_visit_weight(coordinator: TuyaCoordinator) -> int | None:
+    if visit := decode_visit(coordinator.data.get("cat_toileting_record")):
+        return visit[1] or None
+    return _latest_value(coordinator, "visit_weight_raw")
+
+
 def _integer(
     coordinator: TuyaCoordinator, key: str, minimum: int, maximum: int
 ) -> int | None:
@@ -276,6 +293,15 @@ class L1ActivityEvent(L1Entity, EventEntity):
         self._attr_event_types = event_types
         previous = coordinator.latest(key)
         self._last_time = previous[0] if previous else 0
+
+    @property
+    def extra_state_attributes(self):
+        if self.key == "cat_toileting_record":
+            if visit := decode_visit(self.value):
+                return {"last_reported_duration_seconds": visit[0]}
+        elif kind := _reported_cleaning_type(self.coordinator):
+            return {"last_reported_cleaning_type": kind}
+        return None
 
     @callback
     def _handle_coordinator_update(self) -> None:
@@ -297,7 +323,12 @@ class L1ActivityEvent(L1Entity, EventEntity):
 def sensors(coordinator: TuyaCoordinator) -> list[L1Sensor]:
     return [
         L1Sensor(
-            coordinator, "status", "Status", _enum, device_class=SensorDeviceClass.ENUM
+            coordinator,
+            "status",
+            "Status",
+            _enum,
+            device_class=SensorDeviceClass.ENUM,
+            options=list(STATUS.values()),
         ),
         L1Sensor(coordinator, "daily_visits", "Daily visits", _visits, history=True),
         L1Sensor(
@@ -321,7 +352,7 @@ def sensors(coordinator: TuyaCoordinator) -> list[L1Sensor]:
             coordinator,
             "last_visit_duration",
             "Last visit duration",
-            lambda c: _latest_value(c, "cat_toileting_record"),
+            _last_visit_duration,
             device_class=SensorDeviceClass.DURATION,
             unit=UnitOfTime.SECONDS,
             history=True,
@@ -333,6 +364,14 @@ def sensors(coordinator: TuyaCoordinator) -> list[L1Sensor]:
             lambda c: _timestamp(c, cleaned=True),
             device_class=SensorDeviceClass.TIMESTAMP,
             history=True,
+        ),
+        L1Sensor(
+            coordinator,
+            "reported_cleaning_type",
+            "Reported cleaning type",
+            _reported_cleaning_type,
+            device_class=SensorDeviceClass.ENUM,
+            options=list(CLEANING_TYPES),
         ),
         L1Sensor(
             coordinator,
@@ -368,7 +407,7 @@ def sensors(coordinator: TuyaCoordinator) -> list[L1Sensor]:
             coordinator,
             "visit_weight_raw",
             "Visit weight (raw)",
-            lambda c: _latest_value(c, "visit_weight_raw"),
+            _last_visit_weight,
             history=True,
             diagnostic=True,
         ),

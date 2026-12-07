@@ -508,7 +508,13 @@ async def test_tuya_companion_attaches_to_existing_device(hass, aioclient_mock):
             "result": {
                 "device_id": device_id,
                 "online": True,
-                "properties": {"state": "satnd_by", "alarm": 16, "lock": False},
+                "properties": {
+                    "state": "satnd_by",
+                    "alarm": 16,
+                    "lock": False,
+                    "completion_of_cleaning": "1manual_clean",
+                    "cat_toileting_record": "AA8AAA==",
+                },
             },
         },
     )
@@ -578,6 +584,15 @@ async def test_tuya_companion_attaches_to_existing_device(hass, aioclient_mock):
         assert hass.states.get(by_key["status"]).state == "standby"
         assert hass.states.get(by_key["alarm_16"]).state == "on"
         assert hass.states.get(by_key["daily_visits"]).state == "unknown"
+        assert hass.states.get(by_key["last_visit_duration"]).state == "15"
+        assert hass.states.get(by_key["reported_cleaning_type"]).state == "manual"
+        assert hass.states.get(by_key["cat_toileting_record"]).state == "unknown"
+        assert (
+            hass.states.get(by_key["completion_of_cleaning"]).attributes[
+                "last_reported_cleaning_type"
+            ]
+            == "manual"
+        )
         await hass.services.async_call(
             "button", "press", {"entity_id": by_key["clean"]}, blocking=True
         )
@@ -592,12 +607,21 @@ async def test_tuya_companion_attaches_to_existing_device(hass, aioclient_mock):
                             "code": "cat_toileting_record",
                             "time": int(now.timestamp() * 1000),
                             "value": "AB4AAA==",
-                        }
+                        },
+                        {
+                            "code": "completion_of_cleaning",
+                            "time": int(now.timestamp() * 1000),
+                            "value": "1manual_clean",
+                        },
                     ]
                 },
             }
         )
         assert hass.states.get(by_key["daily_visits"]).state == "1"
+        assert (
+            hass.states.get(by_key["completion_of_cleaning"]).attributes["event_type"]
+            == "manual"
+        )
         assert float(hass.states.get(by_key["average_visit_duration"]).state) == 30
         assert (
             hass.states.get(by_key["daily_visits"]).attributes["complete_today"]
@@ -774,3 +798,39 @@ async def test_tuya_local_uses_the_existing_key_with_no_setup_fields(
         assert await hass.config_entries.async_unload(entry.entry_id)
     finally:
         tuya_entry._async_set_state(hass, ConfigEntryState.NOT_LOADED, None)
+
+
+async def test_lan_keeps_the_report_that_arrives_before_a_command_reply(hass):
+    """The LAN listener receives activity even when it arrives during a write."""
+    from unittest.mock import MagicMock
+
+    import tinytuya
+
+    from custom_components.hholove.tuya_lan import LocalControl
+
+    client = LocalControl(hass, "test-entry", "test-box", None)
+    device = MagicMock()
+    client._socket = device
+
+    def send(*_args):
+        device.raw_recv = [SimpleNamespace(cmd=tinytuya.STATUS)]
+        device.cmd_retcode = None
+        return {"dps": {"117": "1manual_clean"}}
+
+    def receive():
+        device.raw_recv = [SimpleNamespace(cmd=tinytuya.CONTROL_NEW)]
+        device.cmd_retcode = 0
+
+    device.set_value.side_effect = send
+    device.receive.side_effect = receive
+
+    await client.command("clean", True)
+    _, properties = await hass.async_add_executor_job(client._receive)
+    assert properties == {"completion_of_cleaning": "1manual_clean"}
+    device.set_value.assert_called_once_with(107, True)
+    device.receive.assert_called_once()
+
+    device.status.return_value = {"dps": {"117": "1manual_clean"}}
+    device.raw_recv = [SimpleNamespace(cmd=tinytuya.DP_QUERY_NEW)]
+    assert client._read_status(device, capture=True) == properties
+    assert not client._reports

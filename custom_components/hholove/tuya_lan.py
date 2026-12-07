@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+from collections import deque
 from collections.abc import AsyncIterator
 from ipaddress import IPv4Address, IPv4Network, ip_address
 from threading import Lock
@@ -122,6 +123,7 @@ class LocalControl:
         self._socket: _L1Device | None = None
         self._address: str | None = None
         self._version: float | None = None
+        self._reports: deque[tuple[int, dict]] = deque(maxlen=32)
 
     def _credentials(self) -> tuple[str, str | None]:
         entry = self.hass.config_entries.async_get_entry(self.entry_id)
@@ -161,10 +163,22 @@ class LocalControl:
             self._socket.close()
             self._socket = None
 
-    @staticmethod
-    def _read_status(device: _L1Device) -> dict:
+    def _queue_status_report(self, device: _L1Device, response: object) -> bool:
+        if not any(frame.cmd == tinytuya.STATUS for frame in device.raw_recv):
+            return False
+        if properties := normalize_dps(response):
+            self._reports.append((time_ns() // 1_000_000, properties))
+        return True
+
+    def _read_status(self, device: _L1Device, *, capture: bool = False) -> dict:
+        def read() -> dict:
+            response = device.status()
+            if capture:
+                self._queue_status_report(device, response)
+            return normalize_dps(response)
+
         device.set_dpsUsed(dict(_STATUS_DPS))
-        values = normalize_dps(device.status())
+        values = read()
         if values and device.dev_type == "device22":
             # Some firmware needs explicit requests small enough to fit one packet.
             for start in (101, 109, 117):
@@ -172,7 +186,7 @@ class LocalControl:
                     str(dpid) for dpid in range(start, min(start + 8, 123))
                 )
                 device.set_dpsUsed({"1": None, **requested})
-                values.update(normalize_dps(device.status()))
+                values.update(read())
         return values
 
     def _probe(self, address: str, key: str, versions: tuple[float, ...]) -> dict:
@@ -205,7 +219,7 @@ class LocalControl:
             if self._socket is not None and self._socket.real_local_key == key.encode(
                 "latin1"
             ):
-                values = self._read_status(self._socket)
+                values = self._read_status(self._socket, capture=True)
                 if values:
                     return {**values, "online": True}
             self._close_socket()
@@ -253,6 +267,12 @@ class LocalControl:
                     "The local litter box connection is unavailable"
                 )
             response = device.set_value(_BY_CODE[code], value)
+            report = self._queue_status_report(device, response)
+            for _ in range(3):
+                if device.cmd_retcode is not None or not report:
+                    break
+                response = device.receive()
+                report = self._queue_status_report(device, response)
             if device.cmd_retcode != 0 or (
                 isinstance(response, dict)
                 and ("Err" in response or "Error" in response)
@@ -271,8 +291,10 @@ class LocalControl:
                 "The litter box did not acknowledge the local command"
             ) from None
 
-    def _receive(self) -> dict:
+    def _receive(self) -> tuple[int, dict] | None:
         with self._lock:
+            if self._reports:
+                return self._reports.popleft()
             if (device := self._socket) is None or device.socket is None:
                 raise LocalConnectionError("The local litter box connection was lost")
             socket = device.socket
@@ -286,7 +308,9 @@ class LocalControl:
             ):
                 self._close_socket()
                 raise LocalConnectionError("The local litter box connection was lost")
-            return normalize_dps(response)
+            if properties := normalize_dps(response):
+                return time_ns() // 1_000_000, properties
+            return None
 
     async def events(self) -> AsyncIterator[dict | None]:
         """Receive unsolicited datapoints, never count a snapshot as a visit."""
@@ -295,13 +319,13 @@ class LocalControl:
         yield None
         while True:
             try:
-                properties = await self.hass.async_add_executor_job(self._receive)
+                report = await self.hass.async_add_executor_job(self._receive)
             except (OSError, ValueError):
                 raise LocalConnectionError(
                     "Could not read local litter box updates"
                 ) from None
-            if properties:
-                timestamp = time_ns() // 1_000_000
+            if report is not None:
+                timestamp, properties = report
                 yield {
                     "eventType": "devicePropertyChange",
                     "data": {
