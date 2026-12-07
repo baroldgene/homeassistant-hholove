@@ -7,6 +7,10 @@
         "data": {
           "email": "Email address",
           "password": "Password"
+        },
+        "menu_options": {
+          "tuya": "Tuya Smart-paired Open-Top L1",
+          "hholove_cloud": "HHOLOVE account"
         }
       },
       "reauth_confirm": {
@@ -16,15 +20,90 @@
           "email": "Email address",
           "password": "Password"
         }
+      },
+      "hholove_cloud": {
+        "title": "Connect to HHOLOVE",
+        "description": "Sign in with the global HHOLOVE account that owns your paired litter box.",
+        "data": {
+          "email": "Email address",
+          "password": "Password"
+        }
+      },
+      "tuya": {
+        "title": "Connect the Open-Top L1",
+        "description": "Choose the existing Tuya device and enter your Tuya Smart Control key. Tuya Developer Platform credentials are optional and enable history import.",
+        "data": {
+          "device_id": "Existing Tuya device",
+          "tuya_api_key": "Smart Control API key",
+          "project_id": "Tuya project Client ID",
+          "project_secret": "Tuya project Client Secret",
+          "project_region": "Tuya project data center (defaults to the key's region)",
+          "hide_legacy": "Hide the old L1 package entities"
+        },
+        "data_description": {
+          "hide_legacy": "Select this if the installed HHOLOVE L1 YAML package is for this box."
+        }
+      },
+      "tuya_reauth": {
+        "title": "Reconnect the Open-Top L1",
+        "description": "Choose the existing Tuya device and enter your Tuya Smart Control key. Tuya Developer Platform credentials are optional and enable history import.",
+        "data": {
+          "device_id": "Existing Tuya device",
+          "tuya_api_key": "Smart Control API key",
+          "project_id": "Tuya project Client ID",
+          "project_secret": "Tuya project Client Secret",
+          "project_region": "Tuya project data center (defaults to the key's region)",
+          "hide_legacy": "Hide the old L1 package entities"
+        },
+        "data_description": {
+          "hide_legacy": "Select this if the installed HHOLOVE L1 YAML package is for this box."
+        }
+      },
+      "reconfigure": {
+        "title": "Configure the Open-Top L1",
+        "description": "Choose the existing Tuya device and enter your Tuya Smart Control key. Tuya Developer Platform credentials are optional and enable history import.",
+        "data": {
+          "device_id": "Existing Tuya device",
+          "tuya_api_key": "Smart Control API key",
+          "project_id": "Tuya project Client ID",
+          "project_secret": "Tuya project Client Secret",
+          "project_region": "Tuya project data center (defaults to the key's region)",
+          "hide_legacy": "Hide the old L1 package entities"
+        },
+        "data_description": {
+          "hide_legacy": "Select this if the installed HHOLOVE L1 YAML package is for this box."
+        }
       }
     },
     "error": {
       "invalid_auth": "HHOLOVE rejected the sign-in.",
-      "cannot_connect": "Could not get a valid response from the global HHOLOVE cloud."
+      "cannot_connect": "Could not get a valid response from the global HHOLOVE cloud.",
+      "invalid_tuya_key": "Tuya rejected the Smart Control key.",
+      "cannot_connect_tuya": "Could not read the selected L1 from this Tuya Smart Control account.",
+      "project_credentials": "Provide both project credentials or leave both blank.",
+      "cannot_read_project": "The project could not read report logs for this L1. Check the credentials, data center, and IoT Core authorization."
     },
     "abort": {
       "already_configured": "This HHOLOVE account is already configured.",
-      "unique_id_mismatch": "Sign in with the HHOLOVE account already linked to this entry."
+      "unique_id_mismatch": "Sign in with the HHOLOVE account already linked to this entry.",
+      "no_tuya_device": "Set up the Open-Top L1 in the built-in Tuya integration first.",
+      "reauth_required": "Use reauthentication to update a HHOLOVE account."
+    }
+  },
+  "services": {
+    "factory_reset": {
+      "name": "Factory reset L1",
+      "description": "Restore the litter box to factory settings.",
+      "fields": {
+        "device_id": {
+          "name": "Litter box",
+          "description": "The Tuya device connected through HHOLOVE."
+        },
+        "confirm": {
+          "name": "Confirm factory reset",
+          "description": "Confirm the factory reset of the selected litter box."
+        }
+      }
     }
   }
 }

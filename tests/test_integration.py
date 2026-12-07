@@ -491,3 +491,148 @@ async def test_persistent_auth_failure_reauthenticates_same_entry(
     assert hass.config_entries.async_entries(DOMAIN) == [entry]
     assert entry.data == credentials
     assert hass.states.get(CONNECTIVITY).state == "on"
+
+
+async def test_tuya_companion_attaches_to_existing_device(hass, aioclient_mock):
+    """The new setup uses one device page and sends Clean via Smart Control."""
+    from asyncio import Event
+    from unittest.mock import patch
+
+    from homeassistant.const import CONF_DEVICE_ID
+
+    now = dt_util.utcnow()
+    device_id = "synthetic_l1"
+    base = f"https://openapi.tuyaus.com/v1.0/end-user/devices/{device_id}"
+    aioclient_mock.get(
+        f"{base}/detail",
+        json={
+            "success": True,
+            "result": {
+                "device_id": device_id,
+                "online": True,
+                "properties": {"state": "satnd_by", "alarm": 16, "lock": False},
+            },
+        },
+    )
+    aioclient_mock.post(f"{base}/shadow/properties/issue", json={"success": True})
+    tuya_entry = MockConfigEntry(domain="tuya", state=ConfigEntryState.LOADED)
+    tuya_entry.add_to_hass(hass)
+    tuya_entry.runtime_data = SimpleNamespace(
+        manager=SimpleNamespace(
+            device_map={
+                device_id: SimpleNamespace(product_id="uksandhg0oisxein"),
+            }
+        )
+    )
+    device = dr.async_get(hass).async_get_or_create(
+        config_entry_id=tuya_entry.entry_id,
+        identifiers={("tuya", device_id)},
+        name="Synthetic L1",
+    )
+    registry = er.async_get(hass)
+    former_button = registry.async_get_or_create(
+        "button", "template", "hholove_l1_tuya_clean"
+    )
+
+    async def idle_events(client):
+        await Event().wait()
+        yield None
+
+    with patch("custom_components.hholove.tuya_api.SmartControl.events", idle_events):
+        form = await hass.config_entries.flow.async_init(
+            DOMAIN, context={"source": SOURCE_USER}
+        )
+        assert form["type"] is FlowResultType.MENU
+        form = await hass.config_entries.flow.async_configure(
+            form["flow_id"], {"next_step_id": "tuya"}
+        )
+        result = await hass.config_entries.flow.async_configure(
+            form["flow_id"],
+            {
+                CONF_DEVICE_ID: device.id,
+                "tuya_api_key": "sk-AZfake",
+                "hide_legacy": True,
+            },
+        )
+        await hass.async_block_till_done()
+        entry = result["result"]
+        assert entry.state is ConfigEntryState.LOADED
+
+        entities = er.async_entries_for_config_entry(registry, entry.entry_id)
+        assert {entity.device_id for entity in entities} == {device.id}
+        assert len(dr.async_get(hass).devices) == 1
+        old = registry.async_get(former_button.entity_id)
+        assert (
+            old.device_id == device.id
+            and old.hidden_by == er.RegistryEntryHider.INTEGRATION
+        )
+        by_key = {
+            entity.unique_id.removeprefix(f"tuya_{device_id}_"): entity.entity_id
+            for entity in entities
+        }
+        assert hass.states.get(by_key["status"]).state == "standby"
+        assert hass.states.get(by_key["alarm_16"]).state == "on"
+        assert hass.states.get(by_key["daily_visits"]).state == "unknown"
+        await hass.services.async_call(
+            "button", "press", {"entity_id": by_key["clean"]}, blocking=True
+        )
+        assert aioclient_mock.mock_calls[-1][2] == {"properties": '{"clean": true}'}
+
+        entry.runtime_data._on_event(
+            {
+                "eventType": "devicePropertyChange",
+                "data": {
+                    "status": [
+                        {
+                            "code": "cat_toileting_record",
+                            "time": int(now.timestamp() * 1000),
+                            "value": "AB4AAA==",
+                        }
+                    ]
+                },
+            }
+        )
+        assert hass.states.get(by_key["daily_visits"]).state == "1"
+        assert float(hass.states.get(by_key["average_visit_duration"]).state) == 30
+        assert (
+            hass.states.get(by_key["daily_visits"]).attributes["complete_today"]
+            is False
+        )
+        assert await hass.config_entries.async_unload(entry.entry_id)
+        assert registry.async_get(former_button.entity_id).device_id is None
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        assert hass.states.get(by_key["daily_visits"]).state == "1"
+        assert await hass.config_entries.async_unload(entry.entry_id)
+        tuya_entry._async_set_state(hass, ConfigEntryState.NOT_LOADED, None)
+
+
+async def test_tuya_project_import_reads_all_report_pages(hass, monkeypatch):
+    """The history client authenticates and reads both pages before advancing."""
+    from custom_components.hholove.tuya_api import ProjectHistory, SmartControl
+
+    smart = SmartControl(async_get_clientsession(hass), "sk-AZfake", "synthetic_l1")
+    project = ProjectHistory(smart, "example-client", "example-secret", "AZ")
+    report = {
+        "event_time": 1_797_000_010_000,
+        "code": "completion_of_cleaning",
+        "value": "1manual_clean",
+    }
+    get = AsyncMock(
+        side_effect=[
+            {"result": {"access_token": "test-token", "expire_time": 3600}},
+            {
+                "result": {
+                    "device_id": "synthetic_l1",
+                    "logs": [report],
+                    "has_more": True,
+                    "last_row_key": "next",
+                }
+            },
+            {"result": {"device_id": "synthetic_l1", "logs": [], "has_more": False}},
+        ]
+    )
+    monkeypatch.setattr(project, "_get", get)
+    assert await project.reports(1_797_000_000_000, 1_797_000_020_000) == [report]
+    assert get.await_args_list[0].kwargs["authenticated"] is False
+    assert "last_row_key=next" in get.await_args_list[-1].args[0]

@@ -13,6 +13,8 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from .coordinator import HholoveConfigEntry
 from .entity import HholoveEntity, async_add_device_entities
+from .tuya import TuyaConfigEntry, TuyaCoordinator
+from .tuya_entities import sensors
 
 _XIAOYI_PRODUCT_ID = "uksandhg0oisxein"
 # Values for data point 108 from the Android app's XIAOYI profile.
@@ -29,10 +31,13 @@ _STATUS_OPTIONS = list(_STATUS_BY_DP_VALUE.values())
 
 async def async_setup_entry(
     hass: HomeAssistant,
-    entry: HholoveConfigEntry,
+    entry: HholoveConfigEntry | TuyaConfigEntry,
     async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
     """Set up activity and status sensors for each device."""
+    if isinstance(entry.runtime_data, TuyaCoordinator):
+        async_add_entities(sensors(entry.runtime_data))
+        return
     async_add_device_entities(
         entry, async_add_entities, DailyVisitCountSensor, "daily_visit_count"
     )

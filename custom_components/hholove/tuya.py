@@ -1,0 +1,431 @@
+"""Run the L1 on its existing Tuya device page."""
+
+import asyncio
+import logging
+from base64 import b64decode
+from binascii import Error as Base64Error
+from datetime import datetime, timedelta
+from time import monotonic_ns
+from zoneinfo import ZoneInfo
+
+from aiohttp import ClientError
+from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import CONF_DEVICE_ID
+from homeassistant.core import HomeAssistant, callback
+from homeassistant.exceptions import ConfigEntryAuthFailed, HomeAssistantError
+from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.event import async_track_time_change
+from homeassistant.helpers.storage import Store
+from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
+from homeassistant.util import dt as dt_util
+
+from .const import (
+    CONF_HIDE_LEGACY,
+    CONF_PROJECT_ID,
+    CONF_PROJECT_REGION,
+    CONF_PROJECT_SECRET,
+    CONF_TUYA_KEY,
+    DOMAIN,
+    L1_PRODUCT_ID,
+)
+from .tuya_api import ProjectHistory, SmartControl, TuyaAuthError, TuyaError
+
+_LOGGER = logging.getLogger(__name__)
+_HISTORY_WINDOW = timedelta(days=7)
+_COMPLETIONS = {
+    "0automatic_cleaning": "automatic",
+    "1manual_clean": "manual",
+    "2empty": "empty",
+}
+_ACTIVITY_CODES = {"cat_toileting_record", "completion_of_cleaning"}
+
+type TuyaConfigEntry = ConfigEntry[TuyaCoordinator]
+
+
+def l1_devices(hass: HomeAssistant) -> dict[str, tuple[str, str, str]]:
+    """Find registry devices independently confirmed by the built-in Tuya integration."""
+    registry = dr.async_get(hass)
+    devices = {}
+    for entry in hass.config_entries.async_loaded_entries("tuya"):
+        manager = getattr(getattr(entry, "runtime_data", None), "manager", None)
+        if manager is None:
+            continue
+        for device_id, device in manager.device_map.items():
+            if device.product_id != L1_PRODUCT_ID:
+                continue
+            if match := registry.async_get_device_by_identifier(
+                ("tuya", device_id), entry.entry_id
+            ):
+                devices[match.id] = (
+                    entry.entry_id,
+                    device_id,
+                    match.name_by_user or match.name or "Open-Top L1",
+                )
+    return devices
+
+
+def build_clients(
+    hass: HomeAssistant, data
+) -> tuple[SmartControl, ProjectHistory | None]:
+    smart = SmartControl(
+        async_get_clientsession(hass), data[CONF_TUYA_KEY], data[CONF_DEVICE_ID]
+    )
+    project = None
+    if CONF_PROJECT_ID in data and CONF_PROJECT_SECRET in data:
+        project = ProjectHistory(
+            smart,
+            data[CONF_PROJECT_ID],
+            data[CONF_PROJECT_SECRET],
+            data.get(CONF_PROJECT_REGION) or smart.key[3:5],
+        )
+    return smart, project
+
+
+class TuyaCoordinator(DataUpdateCoordinator[dict]):
+    """Share Smart Control state, commands and activity across the L1's entities."""
+
+    def __init__(
+        self, hass: HomeAssistant, entry: TuyaConfigEntry, device: dr.DeviceEntry
+    ) -> None:
+        super().__init__(
+            hass,
+            _LOGGER,
+            config_entry=entry,
+            name=DOMAIN,
+            update_interval=timedelta(minutes=10),
+        )
+        self.device = device
+        self.client, self.project = build_clients(hass, entry.data)
+        self.zone = ZoneInfo(hass.config.time_zone)
+        self.store = Store(hass, 1, f"{DOMAIN}.tuya_activity.{entry.entry_id}")
+        self.activity: dict[str, dict[int, int | str]] = {
+            "cat_toileting_record": {},
+            "completion_of_cleaning": {},
+            "visit_weight_raw": {},
+        }
+        self._activity_changed = False
+        self._push_revision: dict[str, int] = {}
+        self._push_values: dict = {}
+        self._push_times: dict[str, int] = {}
+        self._connected_since: int | None = None
+        self._history_start: int | None = None
+        self._history_end: int | None = None
+        self._history_ok = False
+        self._command_lock = asyncio.Lock()
+        self._background_tasks: list[asyncio.Task] = []
+
+    @staticmethod
+    def timestamp(when: datetime) -> int:
+        return int(when.timestamp() * 1000)
+
+    @property
+    def midnight(self) -> int:
+        return self.timestamp(
+            dt_util.now(self.zone).replace(hour=0, minute=0, second=0, microsecond=0)
+        )
+
+    @property
+    def today_complete(self) -> bool:
+        midnight = self.midnight
+        if self._connected_since is not None:
+            if self._connected_since <= midnight:
+                return True
+            if (
+                self._history_ok
+                and self._history_start is not None
+                and self._history_start <= midnight
+                and self._history_end is not None
+                and self._history_end >= self._connected_since
+            ):
+                return True
+        return False
+
+    @property
+    def today_visits(self) -> list[int]:
+        midnight = self.midnight
+        return [
+            value
+            for time, value in self.activity["cat_toileting_record"].items()
+            if time >= midnight and type(value) is int
+        ]
+
+    def latest(
+        self, code: str, *, cleaned: bool = False
+    ) -> tuple[int, int | str] | None:
+        return max(
+            (
+                (time, value)
+                for time, value in self.activity[code].items()
+                if not cleaned or value in ("automatic", "manual")
+            ),
+            default=None,
+        )
+
+    async def _async_setup(self) -> None:
+        if saved := await self.store.async_load():
+            for code, samples in self.activity.items():
+                samples.update(
+                    {int(time): value for time, value in saved.get(code, {}).items()}
+                )
+
+    def _record(self, code: str, time: int, value: object) -> None:
+        if code not in _ACTIVITY_CODES or time in self.activity[code]:
+            return
+        if code == "cat_toileting_record":
+            if not isinstance(value, str) or len(value) != 8:
+                return
+            try:
+                raw = b64decode(value, validate=True)
+            except (Base64Error, ValueError):
+                return
+            if len(raw) != 4:
+                return
+            # shortcut: the model gives the field order only, check duration byte order and weight units against an app visit.
+            duration = int.from_bytes(raw[:2], "big")
+            if not 1 <= duration <= 1800:
+                return
+            if weight := int.from_bytes(raw[2:], "big"):
+                self.activity["visit_weight_raw"][time] = weight
+            value = duration
+        elif isinstance(value, str):
+            value = _COMPLETIONS.get(value)
+        else:
+            return
+        if value is not None:
+            self.activity[code][time] = value
+            self._activity_changed = True
+
+    def _serialize(self) -> dict:
+        return {
+            code: {str(time): value for time, value in samples.items()}
+            for code, samples in self.activity.items()
+        }
+
+    def _schedule_save(self) -> None:
+        if self._activity_changed:
+            self._activity_changed = False
+            self.store.async_delay_save(self._serialize, 5)
+
+    async def _sync_history(self) -> None:
+        if self.project is None:
+            return
+        now = dt_util.utcnow()
+        end = self.timestamp(now)
+        limit = self.timestamp(now - _HISTORY_WINDOW)
+        start = max(limit, (self._history_end or limit) - 60_000)
+        try:
+            reports = await self.project.reports(start, end)
+        except TuyaError as err:
+            if self._history_ok or self._history_end is None:
+                _LOGGER.debug("Tuya L1 history unavailable: %s", err)
+            self._history_ok = False
+            return
+        for row in reports:
+            code = row.get("code")
+            time = row.get("event_time")
+            if isinstance(code, str) and type(time) is int and start <= time <= end:
+                self._record(code, time, row.get("value"))
+        self._history_start = (
+            start
+            if self._history_start is None
+            else max(limit, min(start, self._history_start))
+        )
+        self._history_end = end
+        self._history_ok = True
+        self._schedule_save()
+
+    async def _async_update_data(self) -> dict:
+        started = monotonic_ns()
+        try:
+            data = await self.client.snapshot()
+        except TuyaAuthError as err:
+            raise ConfigEntryAuthFailed(str(err)) from None
+        except TuyaError as err:
+            raise UpdateFailed(str(err)) from None
+        data.update(
+            {
+                code: self._push_values[code]
+                for code, revision in self._push_revision.items()
+                if revision > started
+            }
+        )
+        return data
+
+    @callback
+    def _publish(self, *_args) -> None:
+        if self.last_update_success:
+            self.async_set_updated_data(dict(self.data))
+
+    @callback
+    def _on_event(self, event: dict) -> None:
+        data = event["data"]
+        changes = {}
+        if event.get("eventType") == "onlineStatusChange":
+            status = data.get("status")
+            if status in ("online", "offline"):
+                changes["online"] = status == "online"
+        elif event.get("eventType") == "devicePropertyChange":
+            status = data.get("status")
+            if not isinstance(status, list):
+                return
+            for item in status:
+                if not isinstance(item, dict) or not isinstance(
+                    code := item.get("code"), str
+                ):
+                    continue
+                if code in {"online", "firmware"}:
+                    continue
+                value = item.get("value")
+                time = item.get("time")
+                if (
+                    type(time) is int
+                    and 0 < time <= self.timestamp(dt_util.utcnow()) + 60_000
+                ):
+                    self._record(code, time, value)
+                    if time < self._push_times.get(code, 0):
+                        continue
+                    self._push_times[code] = time
+                changes[code] = value
+        self._schedule_save()
+        if changes:
+            self._push_values.update(changes)
+            revision = monotonic_ns()
+            self._push_revision.update(dict.fromkeys(changes, revision))
+            self.async_set_updated_data({**self.data, **changes})
+
+    async def _listen(self) -> None:
+        delay = 5
+        while True:
+            try:
+                async for event in self.client.events():
+                    if event is None:
+                        self._connected_since = self.timestamp(dt_util.utcnow())
+                        delay = 5
+                        await self.async_request_refresh()
+                    else:
+                        self._on_event(event)
+            except (ClientError, TimeoutError):
+                pass
+            finally:
+                self._connected_since = None
+                self._publish()
+            await asyncio.sleep(delay)
+            delay = min(delay * 2, 300)
+
+    async def _import_history(self) -> None:
+        while True:
+            await self._sync_history()
+            self._publish()
+            await asyncio.sleep(600)
+
+    def start(self, entry: TuyaConfigEntry) -> None:
+        entry.async_on_unload(
+            async_track_time_change(
+                self.hass,
+                self._publish,
+                hour=0,
+                minute=0,
+                second=0,
+            )
+        )
+        self._background_tasks.append(
+            entry.async_create_background_task(
+                self.hass,
+                self._listen(),
+                "HHOLOVE Tuya push",
+            )
+        )
+        if self.project is not None:
+            self._background_tasks.append(
+                entry.async_create_background_task(
+                    self.hass,
+                    self._import_history(),
+                    "HHOLOVE Tuya history",
+                )
+            )
+
+    async def stop(self) -> None:
+        for task in self._background_tasks:
+            task.cancel()
+        await asyncio.gather(*self._background_tasks, return_exceptions=True)
+        if any(self.activity.values()):
+            await self.store.async_save(self._serialize())
+
+    async def press(self, code: str, value: bool | int) -> None:
+        async with self._command_lock:
+            if not self.last_update_success or self.data.get("online") is not True:
+                raise HomeAssistantError(
+                    "The litter box is offline or its connection is unavailable"
+                )
+            try:
+                await self.client.command(code, value)
+            except TuyaAuthError as err:
+                self.config_entry.async_start_reauth(self.hass)
+                raise HomeAssistantError(str(err)) from None
+            except TuyaError as err:
+                raise HomeAssistantError(str(err)) from None
+        if code not in {"clean", "empty"}:
+            await self.async_request_refresh()
+
+
+@callback
+def hide_legacy_entities(
+    hass: HomeAssistant, entry: TuyaConfigEntry, device: dr.DeviceEntry
+) -> None:
+    """Hide superseded entities from the device page while preserving their IDs."""
+    registry = er.async_get(hass)
+    native = {
+        "status",
+        "fault_full_fault",
+        "fault_box_out",
+        "excretion_times_day",
+        "excretion_time_day",
+        "manual_clean",
+    }
+    package = {
+        "hholove_l1_tuya_clean",
+        "hholove_l1_tuya_empty",
+        "hholove_l1_tuya_cloud_status",
+        "hholove_l1_tuya_cloud_bag_full",
+        "hholove_l1_tuya_cloud_cover_off",
+    }
+    prefix = f"tuya.{entry.data[CONF_DEVICE_ID]}"
+    hidden = []
+    for entity in list(registry.entities.values()):
+        if entity.hidden_by is not None:
+            continue
+        from_tuya = (
+            entity.platform == "tuya"
+            and entity.device_id == device.id
+            and entity.unique_id.startswith(prefix)
+            and entity.unique_id[len(prefix) :] in native
+        )
+        from_package = (
+            entry.data.get(CONF_HIDE_LEGACY)
+            and entity.platform in {"template", "rest"}
+            and entity.device_id in (None, device.id)
+            and entity.unique_id in package
+        )
+        if from_tuya or from_package:
+            registry.async_update_entity(
+                entity.entity_id,
+                device_id=device.id,
+                hidden_by=er.RegistryEntryHider.INTEGRATION,
+            )
+            hidden.append((entity.id, entity.device_id))
+
+    @callback
+    def restore() -> None:
+        for registry_id, previous_device in hidden:
+            if (entity := registry.async_get(registry_id)) is not None and (
+                entity.hidden_by == er.RegistryEntryHider.INTEGRATION
+                and entity.device_id == device.id
+            ):
+                registry.async_update_entity(
+                    entity.entity_id, device_id=previous_device, hidden_by=None
+                )
+
+    if hidden:
+        entry.async_on_unload(restore)
