@@ -19,7 +19,14 @@ from homeassistant.core import callback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.util import dt as dt_util
 
-from .tuya import CLEANING_TYPES, TuyaCoordinator, cleaning_type, decode_visit
+from .tuya import (
+    CLEANING_TYPES,
+    TuyaCoordinator,
+    cleaning_type,
+    decode_visit,
+    reported_average_visit_duration,
+    reported_visit_count,
+)
 from .tuya_lan import LocalControl
 
 STATUS = {
@@ -207,24 +214,44 @@ class L1Sensor(L1Entity, SensorEntity):
 
     @property
     def extra_state_attributes(self):
-        if self.key in {"daily_visits", "average_visit_duration"}:
+        if self.key == "average_visit_duration":
+            count = reported_visit_count(self.coordinator.data)
+            if _device_average(self.coordinator) is not None:
+                return {"source": "device", "sample_count": count, "complete_today": True}
+            samples = sum(visit is not None for visit in self.coordinator.today_visits)
+            return {
+                "source": "visit_records",
+                "sample_count": samples,
+                "complete_today": (
+                    self.coordinator.today_complete if count is None else samples == count
+                ),
+            }
+        if self.key == "daily_visits":
             return {"complete_today": self.coordinator.today_complete}
         if self.key in {"last_visit", "last_cleaned"}:
             visits = self.key == "last_visit"
             code = "cat_toileting_record" if visits else "completion_of_cleaning"
             field = "duration_seconds" if visits else "kind"
             samples = self.coordinator.activity[code]
-            return {
+            recent = sorted(samples, reverse=True)[:10]
+            attributes = {
                 "recent_activity": [
                     {
-                        "occurred_at": dt_util.utc_from_timestamp(
-                            stamp / 1000
-                        ).isoformat(),
+                        (
+                            self.coordinator.visit_time_attribute(stamp)
+                            if visits
+                            else "occurred_at"
+                        ): dt_util.utc_from_timestamp(stamp / 1000).isoformat(),
                         field: samples[stamp],
                     }
-                    for stamp in sorted(samples, reverse=True)[:10]
+                    for stamp in recent
                 ]
             }
+            if visits and recent:
+                attributes["timestamp_source"] = self.coordinator.visit_time_attribute(
+                    recent[0]
+                )
+            return attributes
         return None
 
 
@@ -244,15 +271,26 @@ def _visits(coordinator: TuyaCoordinator) -> int | None:
     if (
         coordinator.last_update_success
         and coordinator.data.get("online") is True
-        and (reported := _reported_visit_count(coordinator)) is not None
+        and (reported := reported_visit_count(coordinator.data)) is not None
     ):
         return reported
     samples = coordinator.today_visits
     return len(samples) if samples or coordinator.today_complete else None
 
 
+def _device_average(coordinator: TuyaCoordinator) -> int | None:
+    if not coordinator.last_update_success or coordinator.data.get("online") is not True:
+        return None
+    value = reported_average_visit_duration(coordinator.data)
+    if value != 0 and reported_visit_count(coordinator.data) == 0:
+        return None
+    return value
+
+
 def _average(coordinator: TuyaCoordinator) -> float | None:
-    if samples := coordinator.today_visits:
+    if (reported := _device_average(coordinator)) is not None:
+        return reported
+    if samples := [visit for visit in coordinator.today_visits if visit is not None]:
         return round(mean(samples), 1)
     return None
 
@@ -273,7 +311,9 @@ def _reported_cleaning_type(coordinator: TuyaCoordinator) -> str | None:
 def _last_visit_duration(coordinator: TuyaCoordinator) -> int | None:
     if visit := decode_visit(coordinator.data.get("cat_toileting_record")):
         return visit[0]
-    if (reported := _reported_visit_duration(coordinator)) is not None:
+    count = reported_visit_count(coordinator.data)
+    reported = reported_average_visit_duration(coordinator.data)
+    if reported is not None and (count == 1 or (count == 0 and reported == 0)):
         return reported
     return _latest_value(coordinator, "cat_toileting_record")
 
@@ -282,21 +322,6 @@ def _last_visit_weight(coordinator: TuyaCoordinator) -> int | None:
     if visit := decode_visit(coordinator.data.get("cat_toileting_record")):
         return visit[1] or None
     return _latest_value(coordinator, "visit_weight_raw")
-
-
-def _integer(
-    coordinator: TuyaCoordinator, key: str, minimum: int, maximum: int
-) -> int | None:
-    value = coordinator.data.get(key)
-    return value if type(value) is int and minimum <= value <= maximum else None
-
-
-def _reported_visit_count(coordinator: TuyaCoordinator) -> int | None:
-    return _integer(coordinator, "cleaning_count", 0, 60)
-
-
-def _reported_visit_duration(coordinator: TuyaCoordinator) -> int | None:
-    return _integer(coordinator, "cleaning_duration", 0, 1800)
 
 
 class L1ActivityEvent(L1Entity, EventEntity):
@@ -314,7 +339,7 @@ class L1ActivityEvent(L1Entity, EventEntity):
     def extra_state_attributes(self):
         if self.key == "cat_toileting_record":
             attributes = {}
-            if (count := _reported_visit_count(self.coordinator)) is not None:
+            if (count := reported_visit_count(self.coordinator.data)) is not None:
                 attributes["reported_visit_count"] = count
             if (duration := _last_visit_duration(self.coordinator)) is not None:
                 attributes["last_reported_duration_seconds"] = duration
@@ -327,6 +352,8 @@ class L1ActivityEvent(L1Entity, EventEntity):
     def _handle_coordinator_update(self) -> None:
         sample = self.coordinator.latest(self.key)
         time_attr = "occurred_at"
+        if self.key == "cat_toileting_record" and sample is not None:
+            time_attr = self.coordinator.visit_time_attribute(sample[0])
         observed = self.coordinator.observed_activity.get(self.key)
         if observed is not None and (sample is None or observed[0] > sample[0]):
             sample = observed
@@ -338,7 +365,8 @@ class L1ActivityEvent(L1Entity, EventEntity):
                 time_attr: dt_util.utc_from_timestamp(timestamp / 1000).isoformat()
             }
             if self.key == "cat_toileting_record":
-                data["duration_seconds"] = value
+                if value is not None:
+                    data["duration_seconds"] = value
                 self._trigger_event("visit", data)
             else:
                 self._trigger_event(value, data)
@@ -416,14 +444,14 @@ def sensors(coordinator: TuyaCoordinator) -> list[L1Sensor]:
             coordinator,
             "reported_visit_count",
             "Reported visit count",
-            _reported_visit_count,
+            lambda c: reported_visit_count(c.data),
             diagnostic=True,
         ),
         L1Sensor(
             coordinator,
             "reported_visit_duration",
             "Reported visit duration",
-            _reported_visit_duration,
+            lambda c: reported_average_visit_duration(c.data),
             device_class=SensorDeviceClass.DURATION,
             unit=UnitOfTime.SECONDS,
             diagnostic=True,

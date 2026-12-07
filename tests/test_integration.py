@@ -656,7 +656,8 @@ async def test_tuya_companion_attaches_to_existing_device(hass, aioclient_mock):
             assert cleaning.state != reported_cleaning
             assert cleaning.attributes["event_type"] == "automatic"
             assert "observed_at" in cleaning.attributes
-            assert hass.states.get(by_key["daily_visits"]).state == "1"
+            assert hass.states.get(by_key["daily_visits"]).state == "2"
+            assert hass.states.get(by_key["average_visit_duration"]).state == "37.5"
 
             await coordinator.async_refresh()
             assert hass.states.get(visit_event).state == visit.state
@@ -666,9 +667,11 @@ async def test_tuya_companion_attaches_to_existing_device(hass, aioclient_mock):
         assert registry.async_get(former_button.entity_id).device_id is None
         assert await hass.config_entries.async_setup(entry.entry_id)
         await hass.async_block_till_done()
-        assert hass.states.get(by_key["daily_visits"]).state == "1"
+        assert hass.states.get(by_key["daily_visits"]).state == "2"
         assert hass.states.get(visit_event).state == visit.state
         assert hass.states.get(cleaning_event).state == cleaning.state
+        last_visit = hass.states.get(by_key["last_visit"])
+        assert last_visit.attributes["timestamp_source"] == "observed_at"
         assert await hass.config_entries.async_unload(entry.entry_id)
         tuya_entry._async_set_state(hass, ConfigEntryState.NOT_LOADED, None)
 
@@ -704,6 +707,34 @@ async def test_tuya_project_import_reads_all_report_pages(hass, monkeypatch):
     assert await project.reports(1_797_000_000_000, 1_797_000_020_000) == [report]
     assert get.await_args_list[0].kwargs["authenticated"] is False
     assert "last_row_key=next" in get.await_args_list[-1].args[0]
+
+
+async def test_tuya_single_existing_visit_is_a_saved_observation(hass, monkeypatch):
+    """One reported visit with a duration can populate history and the average."""
+    from custom_components.hholove import tuya
+    from custom_components.hholove.tuya_entities import sensors
+
+    client = SimpleNamespace(
+        device_id="synthetic_l1",
+        snapshot=AsyncMock(
+            return_value={"online": True, "cleaning_count": 1, "cleaning_duration": 32}
+        ),
+    )
+    monkeypatch.setattr(tuya, "build_clients", lambda *_: (client, None))
+    entry = MockConfigEntry(domain=DOMAIN, state=ConfigEntryState.SETUP_IN_PROGRESS)
+    coordinator = tuya.TuyaCoordinator(hass, entry, None)
+    await coordinator.async_config_entry_first_refresh()
+    by_key = {sensor.key: sensor for sensor in sensors(coordinator)}
+    assert by_key["average_visit_duration"].native_value == 32
+    assert (
+        by_key["last_visit"].extra_state_attributes["timestamp_source"] == "observed_at"
+    )
+    await coordinator.stop()
+
+    coordinator = tuya.TuyaCoordinator(hass, entry, None)
+    await coordinator.async_config_entry_first_refresh()
+    assert coordinator.today_visits == [32]
+    await coordinator.stop()
 
 
 async def test_tuya_local_uses_the_existing_key_with_no_setup_fields(
@@ -800,6 +831,7 @@ async def test_tuya_local_uses_the_existing_key_with_no_setup_fields(
         assert hass.states.get(by_key["reported_visit_count"]).state == "0"
         assert hass.states.get(by_key["daily_visits"]).state == "0"
         assert hass.states.get(by_key["last_visit_duration"]).state == "0"
+        assert hass.states.get(by_key["average_visit_duration"]).state == "0"
         assert hass.states.get(by_key["last_visit"]).state == "unknown"
         visit_event = hass.states.get(by_key["cat_toileting_record"])
         assert visit_event.attributes["reported_visit_count"] == 0
@@ -817,7 +849,7 @@ async def test_tuya_local_uses_the_existing_key_with_no_setup_fields(
         coordinator = entry.runtime_data
         scheduled_refresh = coordinator._unsub_refresh
         opened[-1][0].status.return_value["dps"].update(
-            {"105": 2, "106": 27, "109": True, "114": True}
+            {"105": 1, "106": 27, "109": True, "114": True}
         )
         coordinator._on_event(
             {
@@ -833,9 +865,41 @@ async def test_tuya_local_uses_the_existing_key_with_no_setup_fields(
         async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=31))
         await hass.async_block_till_done()
         assert hass.states.get(by_key["lock"]).state == "on"
-        assert hass.states.get(by_key["daily_visits"]).state == "2"
+        assert hass.states.get(by_key["daily_visits"]).state == "1"
         assert hass.states.get(by_key["last_visit_duration"]).state == "27"
-        assert hass.states.get(by_key["cat_toileting_record"]).state == "unknown"
+        first_visit = hass.states.get(by_key["cat_toileting_record"])
+        assert first_visit.attributes["duration_seconds"] == 27
+        observed = dt_util.parse_datetime(first_visit.attributes["observed_at"])
+        coordinator._on_event(
+            {
+                "eventType": "devicePropertyChange",
+                "data": {
+                    "status": [
+                        {
+                            "code": "cat_toileting_record",
+                            "time": coordinator.timestamp(observed),
+                            "value": "ABsAAA==",
+                        }
+                    ]
+                },
+            }
+        )
+        last_visit = hass.states.get(by_key["last_visit"])
+        assert last_visit.attributes["timestamp_source"] == "occurred_at"
+        assert len(last_visit.attributes["recent_activity"]) == 1
+        assert hass.states.get(by_key["cat_toileting_record"]).state == first_visit.state
+
+        opened[-1][0].status.return_value["dps"].update({"105": 2, "106": 39})
+        await coordinator.async_refresh()
+        second_visit = hass.states.get(by_key["cat_toileting_record"])
+        assert second_visit.state != first_visit.state
+        assert "duration_seconds" not in second_visit.attributes
+        assert hass.states.get(by_key["last_visit_duration"]).state == "unknown"
+        average = hass.states.get(by_key["average_visit_duration"])
+        assert float(average.state) == 39
+        assert average.attributes["source"] == "device"
+        assert average.attributes["sample_count"] == 2
+        assert average.attributes["complete_today"] is True
         opened[-1][0].set_value.assert_not_called()
 
         await hass.services.async_call(
@@ -875,6 +939,11 @@ async def test_tuya_local_uses_the_existing_key_with_no_setup_fields(
         assert entry.state is ConfigEntryState.LOADED
         assert hass.states.get(by_key["status"]).state == "sleeping"
         assert isinstance(entry.runtime_data.client, SmartControl)
+        assert hass.states.get(by_key["daily_visits"]).state == "2"
+        average = hass.states.get(by_key["average_visit_duration"])
+        assert float(average.state) == 27
+        assert average.attributes["source"] == "visit_records"
+        assert average.attributes["sample_count"] == 1
         opened[-1][0].close.assert_called_once()
         assert await hass.config_entries.async_unload(entry.entry_id)
     finally:

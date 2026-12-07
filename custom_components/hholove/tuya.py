@@ -46,6 +46,8 @@ _COMPLETIONS = {
     "2empty": "empty",
 }
 _ACTIVITY_CODES = {"cat_toileting_record", "completion_of_cleaning"}
+_VISIT_CODE = "cat_toileting_record"
+_VISIT_OBSERVATIONS = "visit_observed_since"
 CLEANING_TYPES = tuple(_COMPLETIONS.values())
 
 type TuyaConfigEntry = ConfigEntry[TuyaCoordinator]
@@ -70,6 +72,17 @@ def decode_visit(value: object) -> tuple[int, int] | None:
 def cleaning_type(value: object) -> str | None:
     """Translate the L1's cleaning completion type."""
     return _COMPLETIONS.get(value) if isinstance(value, str) else None
+
+
+def reported_visit_count(data: dict) -> int | None:
+    value = data.get("cleaning_count")
+    return value if type(value) is int and 0 <= value <= 60 else None
+
+
+def reported_average_visit_duration(data: dict) -> int | None:
+    """Read DP 106, provisionally interpreted as the daily average."""
+    value = data.get("cleaning_duration")
+    return value if type(value) is int and 0 <= value <= 1800 else None
 
 
 def l1_devices(hass: HomeAssistant) -> dict[str, tuple[str, str, str]]:
@@ -161,8 +174,9 @@ class TuyaCoordinator(DataUpdateCoordinator[dict]):
         self.client, self.project = build_clients(hass, entry.data)
         self.zone = ZoneInfo(hass.config.time_zone)
         self.store = Store(hass, 1, f"{DOMAIN}.tuya_activity.{entry.entry_id}")
-        self.activity: dict[str, dict[int, int | str]] = {
-            "cat_toileting_record": {},
+        self.activity: dict[str, dict[int, int | str | None]] = {
+            _VISIT_CODE: {},
+            _VISIT_OBSERVATIONS: {},
             "completion_of_cleaning": {},
             "visit_weight_raw": {},
         }
@@ -171,7 +185,9 @@ class TuyaCoordinator(DataUpdateCoordinator[dict]):
         self._push_values: dict = {}
         self._push_times: dict[str, int] = {}
         self._snapshot_started = 0
+        self._snapshot_at = 0
         self._snapshot_activity: dict[str, object] = {}
+        self._visit_counter: tuple[int, int] | None = None
         self.observed_activity: dict[str, tuple[int, int | str]] = {}
         self._connected_since: int | None = None
         self._history_start: int | None = None
@@ -207,17 +223,17 @@ class TuyaCoordinator(DataUpdateCoordinator[dict]):
         return False
 
     @property
-    def today_visits(self) -> list[int]:
+    def today_visits(self) -> list[int | None]:
         midnight = self.midnight
         return [
             value
-            for time, value in self.activity["cat_toileting_record"].items()
-            if time >= midnight and type(value) is int
+            for time, value in self.activity[_VISIT_CODE].items()
+            if time >= midnight and (value is None or type(value) is int)
         ]
 
     def latest(
         self, code: str, *, cleaned: bool = False
-    ) -> tuple[int, int | str] | None:
+    ) -> tuple[int, int | str | None] | None:
         return max(
             (
                 (time, value)
@@ -234,20 +250,38 @@ class TuyaCoordinator(DataUpdateCoordinator[dict]):
                     {int(time): value for time, value in saved.get(code, {}).items()}
                 )
 
+    def visit_time_attribute(self, time: int) -> str:
+        if time in self.activity[_VISIT_OBSERVATIONS]:
+            return "observed_at"
+        return "occurred_at"
+
     def _record(self, code: str, time: int, value: object) -> None:
-        if code not in _ACTIVITY_CODES or time in self.activity[code]:
+        if code not in _ACTIVITY_CODES:
             return
-        if code == "cat_toileting_record":
+        samples = self.activity[code]
+        observations = self.activity[_VISIT_OBSERVATIONS]
+        if time in samples and (code != _VISIT_CODE or time not in observations):
+            return
+        if code == _VISIT_CODE:
             if (visit := decode_visit(value)) is None:
                 return
             duration, weight = visit
+            for observed_at, since in observations.items():
+                if time == observed_at or (
+                    isinstance(since, int)
+                    and since < time < observed_at
+                    and samples[observed_at] in (None, duration)
+                ):
+                    del observations[observed_at]
+                    del samples[observed_at]
+                    break
             if weight:
                 self.activity["visit_weight_raw"][time] = weight
             value = duration
         else:
             value = cleaning_type(value)
         if value is not None:
-            self.activity[code][time] = value
+            samples[time] = value
             self._activity_changed = True
 
     def _serialize(self) -> dict:
@@ -299,6 +333,7 @@ class TuyaCoordinator(DataUpdateCoordinator[dict]):
             raise UpdateFailed(str(err)) from None
         if data.get("online") is True:
             self._observe_activity(data, started)
+            self._schedule_save()
         data.update(
             {
                 code: self._push_values[code]
@@ -309,11 +344,12 @@ class TuyaCoordinator(DataUpdateCoordinator[dict]):
         return data
 
     def _observe_activity(self, data: dict, started: int) -> None:
-        observed_at = self.timestamp(dt_util.utcnow())
+        observed_at = max(self.timestamp(dt_util.utcnow()), self._snapshot_at + 1)
+        count = reported_visit_count(data)
         for code in _ACTIVITY_CODES & data.keys():
             value = data[code]
             reading: int | str | None
-            if code == "cat_toileting_record":
+            if code == _VISIT_CODE:
                 visit = decode_visit(value)
                 reading = visit[0] if visit else None
             else:
@@ -330,9 +366,49 @@ class TuyaCoordinator(DataUpdateCoordinator[dict]):
                 revision > self._snapshot_started and self._push_values[code] == value
             ):
                 continue
-            # A changed reading gives us a detection time, without adding to history.
-            self.observed_activity[code] = observed_at, reading
+            if code != _VISIT_CODE:
+                self.observed_activity[code] = observed_at, reading
+            elif count is None and isinstance(reading, int):
+                self._record_observed_visit(observed_at, self._snapshot_at, reading)
+
+        if count is not None and self._push_revision.get("cleaning_count", 0) <= started:
+            self._observe_visit_count(data, count, observed_at)
         self._snapshot_started = started
+        self._snapshot_at = observed_at
+
+    def _observe_visit_count(self, data: dict, count: int, observed_at: int) -> None:
+        previous = self._visit_counter
+        if previous is None:
+            if count != 1:
+                self._visit_counter = observed_at, count
+                return
+            # A single reported visit can supply the day's average on startup.
+            since = self.midnight - 1
+        else:
+            since, old_count = previous
+            if count < old_count or since < self.midnight:
+                self._visit_counter = observed_at, count
+                return
+            if count == old_count:
+                return
+
+        duration = None
+        if visit := decode_visit(data.get(_VISIT_CODE)):
+            duration = visit[0]
+        elif count == 1:
+            duration = reported_average_visit_duration(data) or None
+        self._record_observed_visit(observed_at, since, duration)
+        self._visit_counter = observed_at, count
+
+    def _record_observed_visit(
+        self, observed_at: int, since: int, duration: int | None
+    ) -> None:
+        visits = self.activity[_VISIT_CODE]
+        if any(since < stamp <= observed_at for stamp in visits):
+            return
+        self.activity[_VISIT_OBSERVATIONS][observed_at] = since
+        visits[observed_at] = duration
+        self._activity_changed = True
 
     @callback
     def _publish(self, *_args) -> None:
