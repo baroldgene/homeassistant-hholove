@@ -154,7 +154,7 @@ class TuyaCoordinator(DataUpdateCoordinator[dict]):
             update_interval=(
                 timedelta(seconds=30)
                 if entry.data.get(CONF_TUYA_TRANSPORT) == LOCAL
-                else timedelta(minutes=10)
+                else timedelta(minutes=5)
             ),
         )
         self.device = device
@@ -306,7 +306,7 @@ class TuyaCoordinator(DataUpdateCoordinator[dict]):
     @callback
     def _publish(self, *_args) -> None:
         if self.last_update_success:
-            self.async_set_updated_data(dict(self.data))
+            self.async_update_listeners()
 
     @callback
     def _on_event(self, event: dict) -> None:
@@ -343,7 +343,10 @@ class TuyaCoordinator(DataUpdateCoordinator[dict]):
             self._push_values.update(changes)
             revision = monotonic_ns()
             self._push_revision.update(dict.fromkeys(changes, revision))
-            self.async_set_updated_data({**self.data, **changes})
+            # A push can omit properties, so keep the next snapshot scheduled.
+            self.data = {**self.data, **changes}
+            self.last_update_success = True
+            self.async_update_listeners()
 
     async def _listen(self) -> None:
         delay = 5

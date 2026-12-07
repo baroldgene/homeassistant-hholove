@@ -705,7 +705,9 @@ async def test_tuya_local_uses_the_existing_key_with_no_setup_fields(
 
     def open_device(*args, **kwargs):
         socket = MagicMock(real_local_key=fake_key.encode(), cmd_retcode=0)
-        socket.status.return_value = {"dps": {"108": "satnd_by", "111": 0, "105": 0}}
+        socket.status.return_value = {
+            "dps": {"108": "satnd_by", "109": False, "111": 0, "114": False, "105": 0}
+        }
         opened.append((socket, args, kwargs))
         return socket
 
@@ -756,6 +758,25 @@ async def test_tuya_local_uses_the_existing_key_with_no_setup_fields(
             assert args == (device_id, "192.168.10.50", fake_key)
             assert kwargs["send_retry_limit"] == 0
             socket.set_value.assert_not_called()
+
+        coordinator = entry.runtime_data
+        scheduled_refresh = coordinator._unsub_refresh
+        opened[-1][0].status.return_value["dps"].update({"109": True, "114": True})
+        coordinator._on_event(
+            {
+                "eventType": "devicePropertyChange",
+                "data": {"status": [{"code": "buzzer", "value": True}]},
+            }
+        )
+        assert hass.states.get(by_key["buzzer"]).state == "on"
+        assert hass.states.get(by_key["lock"]).state == "off"
+        assert coordinator._unsub_refresh is scheduled_refresh
+        coordinator._publish()
+        assert coordinator._unsub_refresh is scheduled_refresh
+        async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=31))
+        await hass.async_block_till_done()
+        assert hass.states.get(by_key["lock"]).state == "on"
+        opened[-1][0].set_value.assert_not_called()
 
         await hass.services.async_call(
             "button", "press", {"entity_id": by_key["clean"]}, blocking=True
