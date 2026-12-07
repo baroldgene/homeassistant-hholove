@@ -1,7 +1,7 @@
 """Exercise HHOLOVE through Home Assistant using synthetic cloud responses."""
 
 from asyncio import Barrier, gather, timeout
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 from unittest.mock import AsyncMock
 
@@ -28,6 +28,7 @@ DOMAIN = "hholove"
 LOGIN = "https://api.hhopla.com/user/v2/login_v2"
 REFRESH = "https://api.hhopla.com/user/v2/refreshToken"
 TODAY = "https://api.hhopla.com/restroom/enter/today/toiletForAllInOne"
+DAY_DETAIL = "https://api.hhopla.com/restroom/enter/toilet/detail/dayForAllInOne"
 INPUT = {CONF_EMAIL: "owner@example.test", CONF_PASSWORD: "test-password"}
 DEVICE = {
     "deviceId": "mock-box",
@@ -36,6 +37,8 @@ DEVICE = {
 }
 VISITS = "sensor.hholove_litter_box_daily_visit_count"
 CONNECTIVITY = "binary_sensor.hholove_litter_box_cloud_connectivity"
+LAST_CLEANED = "sensor.hholove_litter_box_last_cleaned"
+BOX_WITH_HISTORY = {**DEVICE, "deviceUuid": "mock-box-uuid"}
 
 
 @pytest.fixture
@@ -57,6 +60,54 @@ def mock_login(cloud):
 
 def mock_feed(cloud, *devices):
     cloud.post(TODAY, json={"success": True, "data": {"deviceList": list(devices)}})
+
+
+def mock_history(cloud, records_by_day):
+    async def respond(method, url, body):
+        day = body["date"]
+        assert body == {
+            "uuid": "mock-box-uuid",
+            "date": day,
+            "zoneId": "America/Denver",
+        }
+        record_group = {"restroomDetail": records_by_day[day]}
+        return AiohttpClientMockResponse(
+            method,
+            url,
+            json={
+                "success": True,
+                "data": {
+                    "date": day,
+                    "deviceList": [
+                        {
+                            "deviceUuid": "other-box",
+                            "catActList": [
+                                {
+                                    "restroomDetail": [
+                                        {
+                                            "dpCode": "clean",
+                                            "dpValue": "finish",
+                                            "timestamp": 1795071540000,
+                                        }
+                                    ]
+                                }
+                            ],
+                        },
+                        {"deviceUuid": "mock-box-uuid", "catActList": [record_group]},
+                    ],
+                },
+            },
+        )
+
+    cloud.post(DAY_DETAIL, side_effect=respond)
+
+
+def completed_cleaning(when):
+    return {
+        "dpCode": "clean",
+        "dpValue": "finish",
+        "timestamp": int(when.timestamp() * 1000),
+    }
 
 
 async def setup_entry(hass, cloud, *devices):
@@ -158,6 +209,77 @@ async def test_missing_data(hass, aioclient_mock, devices):
     assert hass.states.get(CONNECTIVITY).state == "unknown"
 
 
+async def test_last_cleaned_backfill_rollover_and_restore(
+    hass, aioclient_mock, monkeypatch
+):
+    """Keep the latest finish, including one from the end of the previous local day."""
+    hass.config.time_zone = "America/Denver"
+    now = datetime.fromisoformat("2026-11-19T07:05:00+00:00")
+    monkeypatch.setattr(dt_util, "now", lambda timezone=None: now.astimezone(timezone))
+    latest = datetime.fromisoformat("2026-11-19T06:55:00+00:00")
+    mock_history(
+        aioclient_mock,
+        {
+            "2026-11-19": [],
+            "2026-11-18": [
+                completed_cleaning(latest),
+                completed_cleaning(latest - timedelta(minutes=5)),
+                {
+                    **completed_cleaning(latest + timedelta(minutes=1)),
+                    "dpCode": "alarm",
+                },
+                {
+                    **completed_cleaning(latest + timedelta(minutes=2)),
+                    "dpValue": "start",
+                },
+                {
+                    "dpCode": "clean",
+                    "dpValue": "finish",
+                    "timestamp": "not-a-timestamp",
+                },
+            ],
+        },
+    )
+    entry = await setup_entry(hass, aioclient_mock, BOX_WITH_HISTORY)
+    state = hass.states.get(LAST_CLEANED)
+    assert state.attributes["device_class"] == "timestamp"
+    assert state.state == latest.isoformat()
+
+    mock_feed(aioclient_mock, BOX_WITH_HISTORY)
+    mock_history(aioclient_mock, {"2026-11-19": []})
+    await refresh(hass, entry)
+    assert aioclient_mock.call_count == 2
+    assert hass.states.get(LAST_CLEANED).state == latest.isoformat()
+
+    now += timedelta(days=1)
+    latest += timedelta(days=1, minutes=3)
+    aioclient_mock.clear_requests()
+    mock_feed(aioclient_mock, BOX_WITH_HISTORY)
+    mock_history(
+        aioclient_mock, {"2026-11-20": [], "2026-11-19": [completed_cleaning(latest)]}
+    )
+    await refresh(hass, entry)
+    assert hass.states.get(LAST_CLEANED).state == latest.isoformat()
+
+    now += timedelta(days=2)
+    aioclient_mock.clear_requests()
+    mock_login(aioclient_mock)
+    mock_feed(aioclient_mock, BOX_WITH_HISTORY)
+    mock_history(aioclient_mock, {"2026-11-22": [], "2026-11-21": []})
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    assert hass.states.get(LAST_CLEANED).state == latest.isoformat()
+
+
+async def test_day_history_failure_preserves_feed_entities(hass, aioclient_mock):
+    """A failure in day history makes only the timestamp sensor unavailable."""
+    aioclient_mock.post(DAY_DETAIL, status=503)
+    await setup_entry(hass, aioclient_mock, BOX_WITH_HISTORY)
+    assert hass.states.get(LAST_CLEANED).state == "unavailable"
+    assert hass.states.get(VISITS).state == "2"
+    assert hass.states.get(CONNECTIVITY).state == "on"
+
+
 async def test_renewal_retries_once_and_reuses_the_new_token(hass, aioclient_mock):
     """A 401 triggers one renewal and a feed retry using the replacement token."""
     entry = await setup_entry(hass, aioclient_mock, DEVICE)
@@ -232,19 +354,65 @@ async def test_concurrent_reads_share_renewal(hass, aioclient_mock):
     ]
 
 
-@pytest.mark.parametrize("refresh_user_id", [123, 456])
-async def test_persistent_auth_failure_reauthenticates_same_entry(
-    hass, aioclient_mock, refresh_user_id
+@pytest.mark.parametrize("renewal_accepted", [False, True])
+async def test_expired_session_recovers_with_stored_credentials(
+    hass, aioclient_mock, renewal_accepted
 ):
-    """An unauthorized retry or a renewal for another user triggers reauthentication."""
+    """A failed renewal or renewed session triggers one sign-in and read retry."""
+    entry = await setup_entry(hass, aioclient_mock, DEVICE)
+    denied = AiohttpClientMockResponse("POST", URL(TODAY), status=401)
+    accepted = AiohttpClientMockResponse(
+        "POST", URL(TODAY), json={"success": True, "data": {"deviceList": [DEVICE]}}
+    )
+    responses = [denied, denied, accepted] if renewal_accepted else [denied, accepted]
+    aioclient_mock.post(TODAY, side_effect=AsyncMock(side_effect=responses))
+    if renewal_accepted:
+        aioclient_mock.post(
+            REFRESH,
+            json={"success": True, "data": {"userId": 123, "newToken": "renewed"}},
+        )
+    else:
+        aioclient_mock.post(REFRESH, status=401)
+    aioclient_mock.post(
+        LOGIN, json={"success": True, "data": {"userId": 123, "token": "signed-in"}}
+    )
+    await refresh(hass, entry)
+
+    calls = aioclient_mock.mock_calls
+    expected = [TODAY, REFRESH, TODAY] if renewal_accepted else [TODAY, REFRESH]
+    assert [str(call[1]) for call in calls] == [*expected, LOGIN, TODAY]
+    assert calls[-2][2] == {"mail": INPUT[CONF_EMAIL], "password": INPUT[CONF_PASSWORD]}
+    assert "Authorization" not in calls[-2][3]
+    assert calls[-1][3]["Authorization"] == "signed-in"
+    assert hass.states.get(VISITS).state == "2"
+    assert not hass.config_entries.flow.async_progress_by_handler(
+        DOMAIN, match_context={"source": SOURCE_REAUTH}
+    )
+
+
+@pytest.mark.parametrize(
+    "refresh_user_id, login_status", [(123, 401), (456, 401), (123, 200)]
+)
+async def test_persistent_auth_failure_reauthenticates_same_entry(
+    hass, aioclient_mock, refresh_user_id, login_status
+):
+    """A rejected sign-in or fresh session triggers Home Assistant reauthentication."""
     entry = await setup_entry(hass, aioclient_mock, DEVICE)
     aioclient_mock.post(TODAY, status=401)
     aioclient_mock.post(
         REFRESH,
         json={"success": True, "data": {"userId": refresh_user_id, "newToken": "next"}},
     )
+    aioclient_mock.post(
+        LOGIN,
+        status=login_status,
+        json={"success": True, "data": {"userId": 123, "token": "new-login"}},
+    )
     await refresh(hass, entry)
     expected = [TODAY, REFRESH, TODAY] if refresh_user_id == 123 else [TODAY, REFRESH]
+    expected.append(LOGIN)
+    if login_status == 200:
+        expected.append(TODAY)
     assert [str(call[1]) for call in aioclient_mock.mock_calls] == expected
     assert hass.states.get(CONNECTIVITY).state == "unavailable"
     (form,) = hass.config_entries.flow.async_progress_by_handler(
