@@ -1,0 +1,10 @@
+{
+  "domain": "hholove",
+  "name": "HHOLOVE",
+  "codeowners": [],
+  "config_flow": true,
+  "documentation": "https://github.com/baroldgene/homeassistant-hholove",
+  "integration_type": "hub",
+  "iot_class": "cloud_polling",
+  "version": "0.1.0"
+}

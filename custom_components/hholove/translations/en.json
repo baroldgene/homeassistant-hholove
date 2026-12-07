@@ -1,0 +1,30 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Connect to HHOLOVE",
+        "description": "Sign in with the global HHOLOVE account that owns your paired litter box.",
+        "data": {
+          "email": "Email address",
+          "password": "Password"
+        }
+      },
+      "reauth_confirm": {
+        "title": "Sign in to HHOLOVE again",
+        "description": "Enter the current credentials for the same HHOLOVE account.",
+        "data": {
+          "email": "Email address",
+          "password": "Password"
+        }
+      }
+    },
+    "error": {
+      "invalid_auth": "HHOLOVE rejected the sign-in.",
+      "cannot_connect": "Could not get a valid response from the global HHOLOVE cloud."
+    },
+    "abort": {
+      "already_configured": "This HHOLOVE account is already configured.",
+      "unique_id_mismatch": "Sign in with the HHOLOVE account already linked to this entry."
+    }
+  }
+}
