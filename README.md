@@ -1,46 +1,80 @@
 # HHOLOVE for Home Assistant
 
-HHOLOVE is a custom integration for the HHOLOVE / ABRCT Open-Top L1 automatic litter box.
+Add your HHOLOVE / ABRCT Open-Top L1 automatic litter box to Home Assistant. If you use the Tuya Smart app, you can start a clean, change settings, and see activity from one HHOLOVE device page.
 
 ## Install HHOLOVE
 
 Use Home Assistant 2026.12.0 or later.
 
-- **Marketplace** — Open **Settings → Marketplace → Add from link**. Add `https://github.com/baroldgene/homeassistant-hholove`, then install **HHOLOVE**.
-- **Manual** — Copy `custom_components/hholove` into the `custom_components` directory in your Home Assistant configuration folder. The manifest should be at `config/custom_components/hholove/manifest.json`.
+1. Open **Settings → Marketplace** in Home Assistant and choose **Add from link**.
+2. Paste `https://github.com/baroldgene/homeassistant-hholove` and choose **Add**. If Home Assistant asks you to connect GitHub, follow the sign-in prompts and return to Marketplace.
+3. Open **HHOLOVE** and choose **Install**. If Home Assistant asks for a restart, restart it before continuing. If the setup window opens automatically, you can close it and follow the steps for your app below. [Marketplace installation guide](https://www.home-assistant.io/integrations/marketplace/#custom-repositories)
 
-Restart Home Assistant after installation.
+For manual installation, copy `custom_components/hholove` into the `custom_components` folder in your Home Assistant configuration directory, then restart Home Assistant. The integration's `manifest.json` should be inside `custom_components/hholove`.
 
-## Set up a Tuya Smart-paired L1
+## Choose how to connect
 
-1. Keep the L1 paired in Tuya Smart and add it to Home Assistant's built-in Tuya integration.
-2. In **Settings → Devices & services → Add integration**, select **HHOLOVE**.
-3. Choose **Local control** to use the LAN key from the existing Tuya entry. HHOLOVE finds the device automatically when there is one L1. If local discovery cannot reach it, enter its private IPv4 address. Choose **Tuya Smart Control API key** to use the cloud instead, then enter your [Smart Control key](https://tuya.ai/developer).
-4. Open the HHOLOVE device page for **Clean**, **Empty**, status, connectivity, alarms, settings, and activity. Home Assistant shows a **Linked devices** link between the HHOLOVE and Tuya device pages. To change connection methods, open the HHOLOVE entry and select **Reconfigure**.
+If the litter box is in **Tuya Smart**, choose one of the two options below. Both use Home Assistant's built-in **Tuya** integration during setup and give you the same HHOLOVE controls. If you use the **HHOLOVE app** instead, follow [HHOLOVE app setup](#hholove-app-setup).
 
-The local connection reads the box directly, listens for LAN reports, and polls every 30 seconds as a fallback. Home Assistant must be able to reach the litter box on TCP port 6668. Smart Control uses Tuya push updates and polls every five minutes as a fallback. Use **Refresh data** on the device page to fetch current readings on demand through the configured connection. Settings include clumping delay, sleep schedule, child lock, kitten mode, indicator, buzzer, automatic homing, and waste-bin reminders. The separate **HHOLOVE: Factory reset L1** action requires explicit confirmation.
+| | Local Control | Cloud via Tuya Smart Control |
+| --- | --- | --- |
+| How it connects | Home Assistant talks directly to the litter box over your home network. | Home Assistant talks to the litter box through Tuya's online service. |
+| What you need | Home Assistant must be able to reach the litter box on your network. HHOLOVE gets the connection key from the built-in Tuya integration. | A Smart Control API key and an internet connection for both Home Assistant and the litter box. |
+| When to choose it | Start here if Home Assistant and the litter box are on the same network. Reads and controls can continue during an internet outage while Home Assistant has access to the connection key. | Useful if the litter box is on a guest network or another network that Home Assistant can't reach directly. Tuya outages or an expired key can interrupt updates and controls. |
+| How often it updates | Listens for updates from the box and checks every 30 seconds as a fallback. | Listens for updates from Tuya and checks every five minutes as a fallback. |
 
-**Daily visits** uses the device's current count, including zero, when available. Otherwise it counts saved visits in Home Assistant's configured time zone. **Average visit duration** provisionally treats DP 106 as the device's daily average. It falls back to averaging saved visit durations when the device reading is missing. The `source`, `sample_count`, and `complete_today` attributes describe where the average came from and how much activity it covers. **Reported cleaning type** and **Last visit duration** can display current readings on the first poll. **Last cleaned** uses timestamped automatic and manual cleaning events. Saved activity survives reloads and restarts.
+### Connect Tuya to Home Assistant
 
-**Cleaning events** and **Visit events** are Home Assistant event entities. Their attributes show the reported cleaning type, visit count, and visit duration when the device supplies those values. HHOLOVE builds visit history from successive DP 115 reports. Event time comes from a timestamped report (`occurred_at`) or a poll that detects new activity (`observed_at`). A rising visit count can record a visit before its duration arrives. If the device reports exactly one visit, its average also gives the duration of that visit.
+Complete this step once for either connection method. If the litter box already appears under **Tuya** in Home Assistant, skip to [Local Control setup](#local-control-setup) or [Cloud setup with Tuya Smart Control](#cloud-setup-with-tuya-smart-control).
 
-To import older activity, link your Tuya Smart account to a [Tuya Developer Platform project](https://developer.tuya.com/en/docs/developer/apply-cloud-api-key?id=Kff30z8sv62ah) authorized for report logs. Add the project credentials under **Reconfigure → History import**. HHOLOVE infers the data center when it can. It imports up to seven days of available reports and continues recording new activity. The raw weight is diagnostic until the L1's weight unit is verified.
+1. Open **Tuya Smart** on your phone and confirm you can see your litter box. In the app, go to **Me → Settings** (the gear icon) **→ Account and Security** and find **User Code**.
+2. On a computer or another screen, open Home Assistant and go to **Settings → Devices & services → Add integration**. Search for **Tuya** and enter the **User Code**.
+3. Use the scanner in Tuya Smart to scan the QR code shown in Home Assistant. Approve the sign-in on your phone and finish setup in Home Assistant. [Home Assistant's Tuya setup guide](https://www.home-assistant.io/integrations/tuya/#configuration)
+4. Open **Tuya** under **Devices & services** and check that it lists your litter box. If you just added the box to the app, open the Tuya integration's menu and choose **Reload**.
 
-## Set up a HHOLOVE app-paired L1
+### Local Control setup
 
-1. Pair the L1 with your account in the HHOLOVE app.
-2. Go to **Settings → Devices & services → Add integration**, select **HHOLOVE**, and enter the owner account’s email and password.
+1. In Home Assistant, open **Settings → Devices & services → Add integration** and select **HHOLOVE**.
+2. Choose **Local control**. If Home Assistant knows about more than one Open-Top L1, select yours. With one box, HHOLOVE selects it automatically.
+3. If HHOLOVE asks for a **Litter box LAN address**, look up the box in your router's connected-device list. Enter its local address, such as `192.168.1.50`, and submit again. If your networks are separated by a firewall, Home Assistant needs access to the litter box on TCP port `6668`.
 
-Home Assistant stores the email and password in the config entry. If token renewal cannot recover an expired session, the integration signs in once with those credentials. Cloud session tokens are held in memory.
+Keep the built-in Tuya integration configured so HHOLOVE can get the connection key. If HHOLOVE says it couldn't get the key, reload **Tuya** and try again. HHOLOVE's reads and controls use your home network once the connection is set up.
 
-## Entities and verified scope
+### Cloud setup with Tuya Smart Control
 
-- **Daily visit count** uses the per-device total reported by the feed. A count of zero is valid. A missing count appears as unknown.
-- **Cloud connectivity** shows connected for `online` and disconnected for `offline`. Other values appear as unknown. The visit and connectivity entities become unavailable when the activity feed fails.
-- **Last cleaned** is the time of the latest completed cleaning found in day history. It checks yesterday when the first successful history read for a local day has no completed cleaning, and preserves the latest known time across empty days and restarts. On a fresh install, it starts unknown if neither day has a completed cleaning. A day-history failure makes this sensor unavailable independently of the visit and connectivity entities.
-- **Status** shows `idle`, `clumping`, `cleaning`, `emptying`, `sleep`, or `cat_inside` from data point 108 in the Android app’s XIAOYI profile. It uses updates from Home Assistant’s Tuya integration when that integration is already receiving updates for the same box. Without that source, Status is unknown.
+1. Open the Tuya Smart Control page and select **Get API Key**. Follow Tuya's sign-in prompts using the same account that has your litter box. If Tuya shows a QR code, scan it with the Tuya Smart app. Copy the key that starts with `sk-`. Treat it like a password. [Tuya Smart Control](https://tuya.ai/developer)
+2. In Home Assistant, open **Settings → Devices & services → Add integration** and select **HHOLOVE**.
+3. Choose **Tuya Smart Control API key**. Select your litter box if prompted, paste the key, and submit.
 
-Live checks on one paired L1 verified login, token renewal, daily feed reads, and completed cleaning records in day history. Nonzero visit counts, visit timestamps, weight units, alarm meanings, offline transitions, sustained polling, and use alongside the phone app still need verification. The Android app uses Tuya device updates for live cleaner state.
+The app's **User Code** signs the built-in Tuya integration in. The `sk-` key is a separate credential that lets HHOLOVE read and control the box through Tuya Smart Control.
+
+### Find your controls
+
+Open **Settings → Devices & services → HHOLOVE** and select your litter box. The **Linked devices** section takes you between the HHOLOVE and Tuya pages. Use the HHOLOVE page for **Clean**, **Empty**, **Refresh data**, status, activity, alarms, and settings such as clumping delay, sleep schedule, child lock, and waste-bin reminders. The **HHOLOVE: Factory reset L1** action requires explicit confirmation.
+
+If a reading looks stale, press **Refresh data**. To switch connection methods, open the HHOLOVE integration's menu and choose **Reconfigure**. Your box can stay paired in Tuya Smart.
+
+If HHOLOVE opens directly to an email and password form, Home Assistant hasn't found a supported L1 under **Tuya** yet. Check the Tuya device list and reload Tuya before trying HHOLOVE setup again.
+
+### What activity is available?
+
+- **Daily visits** uses the count reported by the box when available. A reported zero shows as `0`. Otherwise, HHOLOVE counts saved visits using Home Assistant's time zone. **Average visit duration** uses the device's duration reading as a provisional daily average, with saved visit durations as a fallback. Its attributes show which source was used and how much activity it covers.
+- **Visit events** and **Cleaning events** show the last time Home Assistant detected an event. They can show **Unknown** before an event is detected, even when the separate count, duration, or cleaning type already has a value. **Last cleaned** uses timestamped clean completions. A visit picked up by polling shows when Home Assistant saw it. Saved activity survives restarts.
+- Both connection methods can collect new activity. For older records, **Reconfigure → History import** can import up to seven days of available reports from a linked Tuya Developer Platform project. This optional step needs a project authorized to read reporting logs. [Tuya project setup guide](https://developer.tuya.com/en/docs/developer/apply-cloud-api-key?id=Kff30z8sv62ah)
+
+The average-duration mapping (DP 106) and the unit of the raw visit weight are still being verified. The integration can miss individual durations when several visits occur between reports.
+
+## HHOLOVE app setup
+
+Use this option for a litter box paired in the **HHOLOVE app**. It reads activity from your HHOLOVE account. The controls described above are available with the Tuya Smart setup.
+
+1. Confirm your litter box appears in the HHOLOVE app.
+2. In Home Assistant, open **Settings → Devices & services → Add integration** and select **HHOLOVE**.
+3. Choose **HHOLOVE account** if a menu appears. Enter the email and password you use for the HHOLOVE app.
+
+Home Assistant stores those credentials and uses them to reconnect if a session expires. HHOLOVE reads the daily visit count, cloud connectivity, and last completed clean. The first cleaning history check of each day can also look at yesterday, and Home Assistant remembers the last clean it finds across restarts. **Status** is available when the built-in Tuya integration is already reporting state for the same box.
+
+Live checks on one HHOLOVE app-paired L1 verified sign-in, session renewal, daily activity reads, and completed cleaning records. Coverage of visit timestamps, weight units, alarms, and offline transitions is still being verified.
 
 ## Offline tests
 
