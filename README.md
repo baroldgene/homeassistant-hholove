@@ -5,7 +5,9 @@ HHOLOVE is a read-only custom integration for the HHOLOVE / ABRCT Open-Top L1 au
 ## Install and set up
 
 1. Pair the L1 with your account in the HHOLOVE app.
-2. Copy `custom_components/hholove` from this repository into the `custom_components` directory in your Home Assistant configuration folder. The manifest should be at `config/custom_components/hholove/manifest.json`.
+2. Install the integration using one of these methods.
+   - **HACS** — Open **HACS → ⋮ → Custom repositories**, add `https://github.com/baroldgene/homeassistant-hholove` as an **Integration**, then download **HHOLOVE**.
+   - **Manual** — Copy `custom_components/hholove` from this repository into the `custom_components` directory in your Home Assistant configuration folder. The manifest should be at `config/custom_components/hholove/manifest.json`.
 3. Restart Home Assistant. Go to **Settings → Devices & services → Add integration**, select **HHOLOVE**, and enter the owner account’s email and password.
 
 Home Assistant stores the email and password in the config entry so it can sign in again after a restart. Cloud session tokens are held in memory.

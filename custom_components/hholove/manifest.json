@@ -6,5 +6,6 @@
   "documentation": "https://github.com/baroldgene/homeassistant-hholove",
   "integration_type": "hub",
   "iot_class": "cloud_polling",
+  "issue_tracker": "https://github.com/baroldgene/homeassistant-hholove/issues",
   "version": "0.1.0"
 }
