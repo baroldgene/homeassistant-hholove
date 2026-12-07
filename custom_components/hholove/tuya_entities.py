@@ -20,6 +20,7 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.util import dt as dt_util
 
 from .tuya import TuyaCoordinator
+from .tuya_lan import LocalControl
 
 STATUS = {
     "satnd_by": "standby",
@@ -376,7 +377,13 @@ def sensors(coordinator: TuyaCoordinator) -> list[L1Sensor]:
 
 def binary_sensors(coordinator: TuyaCoordinator) -> list[L1BinarySensor]:
     return [
-        L1BinarySensor(coordinator, "online", "Cloud connectivity"),
+        L1BinarySensor(
+            coordinator,
+            "online",
+            "Local connectivity"
+            if isinstance(coordinator.client, LocalControl)
+            else "Cloud connectivity",
+        ),
         *(
             L1BinarySensor(coordinator, f"alarm_{bit}", name, bit)
             for bit, name in ALARM_NAMES.items()

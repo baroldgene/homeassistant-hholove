@@ -144,9 +144,15 @@ class ProjectHistory:
     """Read timestamped reports using a linked Tuya Cloud project."""
 
     def __init__(
-        self, smart: SmartControl, client_id: str, secret: str, region: str
+        self,
+        session: ClientSession,
+        device_id: str,
+        client_id: str,
+        secret: str,
+        region: str,
     ) -> None:
-        self.smart = smart
+        self.session = session
+        self.device_id = device_id
         self.client_id = client_id
         self.secret = secret.encode()
         self.host = REGIONS[region][0]
@@ -166,7 +172,7 @@ class ProjectHistory:
         if authenticated:
             headers["access_token"] = token
         return await _request(
-            self.smart.session,
+            self.session,
             "GET",
             URL(f"https://{self.host}{path}", encoded=True),
             headers,
@@ -190,7 +196,7 @@ class ProjectHistory:
         """Read every page before advancing the history cursor."""
         if monotonic() >= self.expires:
             await self._authenticate()
-        path = f"/v2.0/cloud/thing/{self.smart.device_id}/report-logs"
+        path = f"/v2.0/cloud/thing/{self.device_id}/report-logs"
         reports = []
         cursor = ""
         for _ in range(30):
@@ -210,7 +216,7 @@ class ProjectHistory:
             result = response.get("result")
             if (
                 not isinstance(result, dict)
-                or result.get("device_id") != self.smart.device_id
+                or result.get("device_id") != self.device_id
                 or not isinstance(result.get("logs"), list)
                 or type(result.get("has_more")) is not bool
             ):

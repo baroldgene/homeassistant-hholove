@@ -9,3 +9,8 @@ CONF_PROJECT_SECRET = "project_secret"
 CONF_PROJECT_REGION = "project_region"
 CONF_HIDE_LEGACY = "hide_legacy"
 L1_PRODUCT_ID = "uksandhg0oisxein"
+
+CONF_TUYA_TRANSPORT = "tuya_transport"
+CONF_LOCAL_HOST = "local_host"
+LOCAL = "local"
+SMART_CONTROL = "smart_control"

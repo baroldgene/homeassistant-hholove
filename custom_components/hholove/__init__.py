@@ -7,7 +7,7 @@ from homeassistant.exceptions import ConfigEntryNotReady, HomeAssistantError
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import device_registry as dr
 
-from .const import CONF_TUYA_ENTRY, CONF_TUYA_KEY, DOMAIN
+from .const import CONF_TUYA_ENTRY, DOMAIN
 from .coordinator import HholoveConfigEntry, HholoveCoordinator
 from .tuya import TuyaConfigEntry, TuyaCoordinator, hide_legacy_entities
 
@@ -54,7 +54,7 @@ async def async_setup_entry(
     hass: HomeAssistant, entry: HholoveConfigEntry | TuyaConfigEntry
 ) -> bool:
     """Set up one account and its entities."""
-    if CONF_TUYA_KEY in entry.data:
+    if CONF_TUYA_ENTRY in entry.data:
         registry = dr.async_get(hass)
         device = registry.async_get_device_by_identifier(
             ("tuya", entry.data[CONF_DEVICE_ID]), entry.data[CONF_TUYA_ENTRY]
@@ -80,7 +80,7 @@ async def async_unload_entry(
     hass: HomeAssistant, entry: HholoveConfigEntry | TuyaConfigEntry
 ) -> bool:
     """Unload the account's entities."""
-    platforms = TUYA_PLATFORMS if CONF_TUYA_KEY in entry.data else PLATFORMS
+    platforms = TUYA_PLATFORMS if CONF_TUYA_ENTRY in entry.data else PLATFORMS
     if not await hass.config_entries.async_unload_platforms(entry, platforms):
         return False
     if isinstance(entry.runtime_data, TuyaCoordinator):

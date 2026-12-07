@@ -3,13 +3,14 @@
     "step": {
       "user": {
         "title": "Connect to HHOLOVE",
-        "description": "Sign in with the global HHOLOVE account that owns your paired litter box.",
+        "description": "Choose how to connect your litter box.",
         "data": {
           "email": "Email address",
           "password": "Password"
         },
         "menu_options": {
-          "tuya": "Tuya Smart-paired Open-Top L1",
+          "tuya_local": "Local control",
+          "tuya": "Tuya Smart Control API key",
           "hholove_cloud": "HHOLOVE account"
         }
       },
@@ -30,48 +31,47 @@
         }
       },
       "tuya": {
-        "title": "Connect the Open-Top L1",
-        "description": "Choose the existing Tuya device and enter your Tuya Smart Control key. Tuya Developer Platform credentials are optional and enable history import.",
+        "title": "Connect with Smart Control",
+        "description": "Enter the key from Tuya Smart Control.",
         "data": {
           "device_id": "Existing Tuya device",
-          "tuya_api_key": "Smart Control API key",
-          "project_id": "Tuya project Client ID",
-          "project_secret": "Tuya project Client Secret",
-          "project_region": "Tuya project data center (defaults to the key's region)",
-          "hide_legacy": "Hide the old L1 package entities"
-        },
-        "data_description": {
-          "hide_legacy": "Select this if the installed HHOLOVE L1 YAML package is for this box."
+          "tuya_api_key": "Smart Control API key"
         }
       },
       "tuya_reauth": {
-        "title": "Reconnect the Open-Top L1",
-        "description": "Choose the existing Tuya device and enter your Tuya Smart Control key. Tuya Developer Platform credentials are optional and enable history import.",
+        "title": "Reconnect Smart Control",
+        "description": "Enter the key from Tuya Smart Control.",
         "data": {
           "device_id": "Existing Tuya device",
-          "tuya_api_key": "Smart Control API key",
-          "project_id": "Tuya project Client ID",
-          "project_secret": "Tuya project Client Secret",
-          "project_region": "Tuya project data center (defaults to the key's region)",
-          "hide_legacy": "Hide the old L1 package entities"
-        },
-        "data_description": {
-          "hide_legacy": "Select this if the installed HHOLOVE L1 YAML package is for this box."
+          "tuya_api_key": "Smart Control API key"
         }
       },
       "reconfigure": {
         "title": "Configure the Open-Top L1",
-        "description": "Choose the existing Tuya device and enter your Tuya Smart Control key. Tuya Developer Platform credentials are optional and enable history import.",
+        "menu_options": {
+          "tuya_local": "Local control",
+          "tuya": "Tuya Smart Control API key",
+          "tuya_history": "History import"
+        }
+      },
+      "tuya_local": {
+        "title": "Connect locally",
+        "description": "HHOLOVE uses the device identity and local key from the built-in Tuya integration.",
         "data": {
           "device_id": "Existing Tuya device",
-          "tuya_api_key": "Smart Control API key",
-          "project_id": "Tuya project Client ID",
-          "project_secret": "Tuya project Client Secret",
-          "project_region": "Tuya project data center (defaults to the key's region)",
-          "hide_legacy": "Hide the old L1 package entities"
+          "local_host": "Litter box LAN address"
         },
         "data_description": {
-          "hide_legacy": "Select this if the installed HHOLOVE L1 YAML package is for this box."
+          "local_host": "Enter a private IPv4 address if automatic discovery did not reach the box."
+        }
+      },
+      "tuya_history": {
+        "title": "Optional Tuya history import",
+        "description": "Enter the credentials for a Tuya Developer project authorized to read device reports.",
+        "data": {
+          "project_id": "Tuya project Client ID",
+          "project_secret": "Tuya project Client Secret",
+          "project_region": "Tuya project data center"
         }
       }
     },
@@ -81,7 +81,11 @@
       "invalid_tuya_key": "Tuya rejected the Smart Control key.",
       "cannot_connect_tuya": "Could not read the selected L1 from this Tuya Smart Control account.",
       "project_credentials": "Provide both project credentials or leave both blank.",
-      "cannot_read_project": "The project could not read report logs for this L1. Check the credentials, data center, and IoT Core authorization."
+      "cannot_read_project": "The project could not read report logs for this L1. Check the credentials, data center, and IoT Core authorization.",
+      "local_key_unavailable": "The built-in Tuya integration has not supplied a local key for this box. Reload Tuya and try again.",
+      "cannot_connect_local": "Home Assistant could not read the litter box over the local network. Try its LAN address if automatic discovery could not reach it.",
+      "invalid_local_host": "Enter a private IPv4 address.",
+      "project_region_required": "Choose the data center for your Tuya Developer project."
     },
     "abort": {
       "already_configured": "This HHOLOVE account is already configured.",

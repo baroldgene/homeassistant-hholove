@@ -6,6 +6,7 @@ from base64 import b64decode
 from binascii import Error as Base64Error
 from datetime import datetime, timedelta
 from time import monotonic_ns
+from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
 from aiohttp import ClientError
@@ -23,14 +24,19 @@ from homeassistant.util import dt as dt_util
 
 from .const import (
     CONF_HIDE_LEGACY,
+    CONF_LOCAL_HOST,
     CONF_PROJECT_ID,
     CONF_PROJECT_REGION,
     CONF_PROJECT_SECRET,
+    CONF_TUYA_ENTRY,
     CONF_TUYA_KEY,
+    CONF_TUYA_TRANSPORT,
     DOMAIN,
     L1_PRODUCT_ID,
+    LOCAL,
 )
-from .tuya_api import ProjectHistory, SmartControl, TuyaAuthError, TuyaError
+from .tuya_api import REGIONS, ProjectHistory, SmartControl, TuyaAuthError, TuyaError
+from .tuya_lan import LocalControl
 
 _LOGGER = logging.getLogger(__name__)
 _HISTORY_WINDOW = timedelta(days=7)
@@ -66,21 +72,50 @@ def l1_devices(hass: HomeAssistant) -> dict[str, tuple[str, str, str]]:
     return devices
 
 
+def project_region(hass: HomeAssistant, data) -> str | None:
+    if region := data.get(CONF_PROJECT_REGION):
+        return region
+    if key := data.get(CONF_TUYA_KEY):
+        return key[3:5] if key[3:5] in REGIONS else None
+    entry = hass.config_entries.async_get_entry(data[CONF_TUYA_ENTRY])
+    if entry is not None:
+        endpoint = urlsplit(entry.data.get("endpoint", "")).hostname
+        return next(
+            (
+                region
+                for region, (host, _) in REGIONS.items()
+                if endpoint in (host, host.replace("openapi", "apigw", 1))
+            ),
+            None,
+        )
+    return None
+
+
 def build_clients(
     hass: HomeAssistant, data
-) -> tuple[SmartControl, ProjectHistory | None]:
-    smart = SmartControl(
-        async_get_clientsession(hass), data[CONF_TUYA_KEY], data[CONF_DEVICE_ID]
-    )
+) -> tuple[SmartControl | LocalControl, ProjectHistory | None]:
+    device_id = data[CONF_DEVICE_ID]
+    if data.get(CONF_TUYA_TRANSPORT) == LOCAL:
+        client = LocalControl(
+            hass, data[CONF_TUYA_ENTRY], device_id, data.get(CONF_LOCAL_HOST)
+        )
+    else:
+        client = SmartControl(
+            async_get_clientsession(hass), data[CONF_TUYA_KEY], device_id
+        )
     project = None
     if CONF_PROJECT_ID in data and CONF_PROJECT_SECRET in data:
+        region = project_region(hass, data)
+        if region not in REGIONS:
+            raise TuyaError("Choose a data center for the Tuya project")
         project = ProjectHistory(
-            smart,
+            async_get_clientsession(hass),
+            device_id,
             data[CONF_PROJECT_ID],
             data[CONF_PROJECT_SECRET],
-            data.get(CONF_PROJECT_REGION) or smart.key[3:5],
+            region,
         )
-    return smart, project
+    return client, project
 
 
 class TuyaCoordinator(DataUpdateCoordinator[dict]):
@@ -94,7 +129,11 @@ class TuyaCoordinator(DataUpdateCoordinator[dict]):
             _LOGGER,
             config_entry=entry,
             name=DOMAIN,
-            update_interval=timedelta(minutes=10),
+            update_interval=(
+                timedelta(seconds=30)
+                if entry.data.get(CONF_TUYA_TRANSPORT) == LOCAL
+                else timedelta(minutes=10)
+            ),
         )
         self.device = device
         self.client, self.project = build_clients(hass, entry.data)
@@ -306,6 +345,8 @@ class TuyaCoordinator(DataUpdateCoordinator[dict]):
                         await self.async_request_refresh()
                     else:
                         self._on_event(event)
+            except TuyaError as err:
+                self.async_set_update_error(err)
             except (ClientError, TimeoutError):
                 pass
             finally:
@@ -350,6 +391,8 @@ class TuyaCoordinator(DataUpdateCoordinator[dict]):
         for task in self._background_tasks:
             task.cancel()
         await asyncio.gather(*self._background_tasks, return_exceptions=True)
+        if isinstance(self.client, LocalControl):
+            await self.client.close()
         if any(self.activity.values()):
             await self.store.async_save(self._serialize())
 
@@ -366,7 +409,7 @@ class TuyaCoordinator(DataUpdateCoordinator[dict]):
                 raise HomeAssistantError(str(err)) from None
             except TuyaError as err:
                 raise HomeAssistantError(str(err)) from None
-        if code not in {"clean", "empty"}:
+        if isinstance(self.client, LocalControl) or code not in {"clean", "empty"}:
             await self.async_request_refresh()
 
 

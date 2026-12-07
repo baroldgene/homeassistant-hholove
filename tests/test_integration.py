@@ -498,8 +498,6 @@ async def test_tuya_companion_attaches_to_existing_device(hass, aioclient_mock):
     from asyncio import Event
     from unittest.mock import patch
 
-    from homeassistant.const import CONF_DEVICE_ID
-
     now = dt_util.utcnow()
     device_id = "synthetic_l1"
     base = f"https://openapi.tuyaus.com/v1.0/end-user/devices/{device_id}"
@@ -546,13 +544,12 @@ async def test_tuya_companion_attaches_to_existing_device(hass, aioclient_mock):
         form = await hass.config_entries.flow.async_configure(
             form["flow_id"], {"next_step_id": "tuya"}
         )
+        assert {marker.schema for marker in form["data_schema"].schema} == {
+            "tuya_api_key"
+        }
         result = await hass.config_entries.flow.async_configure(
             form["flow_id"],
-            {
-                CONF_DEVICE_ID: device.id,
-                "tuya_api_key": "sk-AZfake",
-                "hide_legacy": True,
-            },
+            {"tuya_api_key": "sk-AZfake"},
         )
         await hass.async_block_till_done()
         entry = result["result"]
@@ -612,7 +609,9 @@ async def test_tuya_project_import_reads_all_report_pages(hass, monkeypatch):
     from custom_components.hholove.tuya_api import ProjectHistory, SmartControl
 
     smart = SmartControl(async_get_clientsession(hass), "sk-AZfake", "synthetic_l1")
-    project = ProjectHistory(smart, "example-client", "example-secret", "AZ")
+    project = ProjectHistory(
+        smart.session, smart.device_id, "example-client", "example-secret", "AZ"
+    )
     report = {
         "event_time": 1_797_000_010_000,
         "code": "completion_of_cleaning",
@@ -636,3 +635,134 @@ async def test_tuya_project_import_reads_all_report_pages(hass, monkeypatch):
     assert await project.reports(1_797_000_000_000, 1_797_000_020_000) == [report]
     assert get.await_args_list[0].kwargs["authenticated"] is False
     assert "last_row_key=next" in get.await_args_list[-1].args[0]
+
+
+async def test_tuya_local_uses_the_existing_key_with_no_setup_fields(
+    hass, monkeypatch, aioclient_mock
+):
+    """Local setup uses the mapped Tuya device, with writes only after a button press."""
+    from asyncio import Event
+    from unittest.mock import MagicMock
+
+    from homeassistant.config_entries import SOURCE_RECONFIGURE
+
+    from custom_components.hholove import tuya_lan
+    from custom_components.hholove.tuya_api import SmartControl
+
+    device_id = "synthetic_local_l1"
+    fake_key = "0123456789abcdef"
+    tuya_entry = MockConfigEntry(domain="tuya", state=ConfigEntryState.LOADED)
+    tuya_entry.add_to_hass(hass)
+    tuya_entry.runtime_data = SimpleNamespace(
+        manager=SimpleNamespace(
+            device_map={
+                device_id: SimpleNamespace(
+                    product_id="uksandhg0oisxein",
+                    local_key=fake_key,
+                    ip="203.0.113.50",
+                ),
+            }
+        )
+    )
+    device = dr.async_get(hass).async_get_or_create(
+        config_entry_id=tuya_entry.entry_id,
+        identifiers={("tuya", device_id)},
+        name="Local L1",
+    )
+    opened = []
+
+    def open_device(*args, **kwargs):
+        socket = MagicMock(real_local_key=fake_key.encode(), cmd_retcode=0)
+        socket.status.return_value = {"dps": {"108": "satnd_by", "111": 0, "105": 0}}
+        opened.append((socket, args, kwargs))
+        return socket
+
+    async def idle_local_events(client):
+        await Event().wait()
+        yield None
+
+    monkeypatch.setattr(tuya_lan, "_L1Device", open_device)
+    monkeypatch.setattr(
+        tuya_lan.scanner,
+        "devices",
+        MagicMock(
+            return_value={
+                device_id: {
+                    "ip": "192.168.10.50",
+                    "version": "3.5",
+                    "productKey": "uksandhg0oisxein",
+                },
+            }
+        ),
+    )
+    monkeypatch.setattr(tuya_lan.LocalControl, "events", idle_local_events)
+    monkeypatch.setattr(SmartControl, "events", idle_local_events)
+    try:
+        form = await hass.config_entries.flow.async_init(
+            DOMAIN, context={"source": SOURCE_USER}
+        )
+        result = await hass.config_entries.flow.async_configure(
+            form["flow_id"],
+            {"next_step_id": "tuya_local"},
+        )
+        assert result["type"] is FlowResultType.CREATE_ENTRY
+        await hass.async_block_till_done()
+        entry = result["result"]
+        assert entry.state is ConfigEntryState.LOADED
+        assert "tuya_api_key" not in entry.data and "local_host" not in entry.data
+        assert fake_key not in str(entry.data)
+        entities = er.async_entries_for_config_entry(er.async_get(hass), entry.entry_id)
+        assert {entity.device_id for entity in entities} == {device.id}
+        by_key = {
+            entity.unique_id.removeprefix(f"tuya_{device_id}_"): entity.entity_id
+            for entity in entities
+        }
+        assert hass.states.get(by_key["status"]).state == "standby"
+        assert hass.states.get(by_key["reported_visit_count"]).state == "0"
+        assert len(opened) == 2
+        for socket, args, kwargs in opened:
+            assert args == (device_id, "192.168.10.50", fake_key)
+            assert kwargs["send_retry_limit"] == 0
+            socket.set_value.assert_not_called()
+
+        await hass.services.async_call(
+            "button", "press", {"entity_id": by_key["clean"]}, blocking=True
+        )
+        opened[-1][0].set_value.assert_called_once_with(107, True)
+        await hass.services.async_call(
+            "button", "press", {"entity_id": by_key["empty"]}, blocking=True
+        )
+        assert opened[-1][0].set_value.call_args.args == (121, True)
+        aioclient_mock.get(
+            f"https://openapi.tuyaus.com/v1.0/end-user/devices/{device_id}/detail",
+            json={
+                "success": True,
+                "result": {
+                    "device_id": device_id,
+                    "online": True,
+                    "properties": {"state": "sleep"},
+                },
+            },
+        )
+        form = await hass.config_entries.flow.async_init(
+            DOMAIN,
+            context={"source": SOURCE_RECONFIGURE, "entry_id": entry.entry_id},
+        )
+        form = await hass.config_entries.flow.async_configure(
+            form["flow_id"], {"next_step_id": "tuya"}
+        )
+        assert {marker.schema for marker in form["data_schema"].schema} == {
+            "tuya_api_key"
+        }
+        result = await hass.config_entries.flow.async_configure(
+            form["flow_id"], {"tuya_api_key": "sk-AZfake"}
+        )
+        assert result["reason"] == "reconfigure_successful"
+        await hass.async_block_till_done()
+        assert entry.state is ConfigEntryState.LOADED
+        assert hass.states.get(by_key["status"]).state == "sleeping"
+        assert isinstance(entry.runtime_data.client, SmartControl)
+        opened[-1][0].close.assert_called_once()
+        assert await hass.config_entries.async_unload(entry.entry_id)
+    finally:
+        tuya_entry._async_set_state(hass, ConfigEntryState.NOT_LOADED, None)
