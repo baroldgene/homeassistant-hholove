@@ -6,7 +6,7 @@ from collections import deque
 from collections.abc import AsyncIterator
 from ipaddress import IPv4Address, IPv4Network, ip_address
 from threading import Lock
-from time import time_ns
+from time import monotonic, time_ns
 
 import tinytuya
 from homeassistant.core import HomeAssistant
@@ -46,6 +46,8 @@ _PRIVATE = tuple(
 )
 _VERSIONS = (3.5, 3.4, 3.3)
 _STATUS_DPS = {"1": None, "108": None, "111": None}
+_HEARTBEAT_INTERVAL = 12
+_LOGGER = logging.getLogger(__name__)
 _PROTOCOL_LOG = logging.getLogger(f"{__name__}.protocol")
 _PROTOCOL_LOG.disabled = True
 
@@ -122,6 +124,7 @@ class LocalControl:
         self._socket: _L1Device | None = None
         self._address: str | None = None
         self._version: float | None = None
+        self._last_request = 0.0
         self._reports: deque[tuple[int, dict]] = deque(maxlen=32)
 
     def _credentials(self) -> tuple[str, str | None]:
@@ -172,6 +175,7 @@ class LocalControl:
     def _read_status(self, device: _L1Device, *, capture: bool = False) -> dict:
         def read() -> dict:
             response = device.status()
+            self._last_request = monotonic()
             if capture:
                 self._queue_status_report(device, response)
             return normalize_dps(response)
@@ -266,6 +270,7 @@ class LocalControl:
                     "The local litter box connection is unavailable"
                 )
             response = device.set_value(_BY_CODE[code], value)
+            self._last_request = monotonic()
             report = self._queue_status_report(device, response)
             for _ in range(3):
                 if device.cmd_retcode is not None or not report:
@@ -299,12 +304,21 @@ class LocalControl:
             socket = device.socket
             device.set_socketTimeout(1)
             try:
-                response = device.receive()
+                response = None
+                if monotonic() - self._last_request >= _HEARTBEAT_INTERVAL:
+                    response = device.heartbeat()
+                    self._last_request = monotonic()
+                if response is None and device.socket is socket:
+                    response = device.receive()
             finally:
                 device.set_socketTimeout(2)
-            if device.socket is not socket or (
-                isinstance(response, dict) and "Err" in response
-            ):
+            error = response.get("Err") if isinstance(response, dict) else None
+            if device.socket is not socket or error is not None:
+                _LOGGER.debug(
+                    "Litter box LAN socket lost %.1f s after last request (TinyTuya code %s)",
+                    monotonic() - self._last_request,
+                    error if isinstance(error, str) and error.isdecimal() else "none",
+                )
                 self._close_socket()
                 raise LocalConnectionError("The local litter box connection was lost")
             if properties := normalize_dps(response):

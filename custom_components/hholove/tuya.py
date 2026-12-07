@@ -339,7 +339,10 @@ class TuyaCoordinator(DataUpdateCoordinator[dict]):
                     else:
                         self._on_report(*event)
             except LocalConnectionError as err:
-                self.async_set_update_error(err)
+                self._connected_since = None
+                _LOGGER.debug("Local litter box listener stopped: %s", err)
+                if self.last_update_success:
+                    await self.async_refresh()
             finally:
                 self._connected_since = None
                 self._publish()

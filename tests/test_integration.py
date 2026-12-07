@@ -42,6 +42,63 @@ async def test_setup_requires_a_tuya_device(hass):
     assert result["reason"] == "no_tuya_device"
 
 
+@pytest.mark.parametrize("reachable", [True, False])
+async def test_listener_checks_reachability_after_disconnect(hass, monkeypatch, reachable):
+    """Only a failed recovery read makes a listener disconnect visible."""
+    from asyncio import CancelledError, Event, create_task, wait_for
+    from contextlib import suppress
+
+    from custom_components.hholove import tuya
+    from custom_components.hholove.tuya_lan import LocalConnectionError
+
+    standby = {"online": True, "state": "satnd_by"}
+    recovery = (
+        {"online": True, "state": "sleep"}
+        if reachable
+        else LocalConnectionError("Could not read the L1 over the local network")
+    )
+
+    async def events():
+        yield coordinator.timestamp(dt_util.utcnow()), {"state": "satnd_by"}
+        raise LocalConnectionError("The local litter box connection was lost")
+
+    read = AsyncMock(side_effect=[standby, recovery])
+    client = SimpleNamespace(snapshot=read, events=events, close=AsyncMock())
+    monkeypatch.setattr(tuya, "LocalControl", lambda *_: client)
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        state=ConfigEntryState.SETUP_IN_PROGRESS,
+        data={"tuya_entry_id": "test-entry", "device_id": "test-box"},
+    )
+    entry.add_to_hass(hass)
+    coordinator = tuya.TuyaCoordinator(hass, entry)
+    await coordinator.async_config_entry_first_refresh()
+    refreshed = Event()
+    availability = []
+
+    def record_availability():
+        availability.append(coordinator.last_update_success)
+        if read.await_count == 2:
+            refreshed.set()
+
+    unsubscribe = coordinator.async_add_listener(record_availability)
+    listener = create_task(coordinator._listen())
+    try:
+        await wait_for(refreshed.wait(), timeout=5)
+        assert read.await_count == 2
+        assert availability[0] is True
+        assert all(availability) is reachable
+        assert coordinator.last_update_success is reachable
+        if reachable:
+            assert coordinator.data["state"] == "sleep"
+    finally:
+        unsubscribe()
+        listener.cancel()
+        with suppress(CancelledError):
+            await listener
+        await coordinator.stop()
+
+
 async def test_tuya_companion_registers_a_linked_device(hass):
     """HHOLOVE owns its device page and sends Clean to the local client."""
     from asyncio import Event
@@ -494,3 +551,35 @@ async def test_lan_keeps_the_report_that_arrives_before_a_command_reply(hass):
     device.raw_recv = [SimpleNamespace(cmd=tinytuya.DP_QUERY_NEW)]
     assert client._read_status(device, capture=True) == properties
     assert not client._reports
+
+
+def test_lan_heartbeat_keeps_receiving_reports(hass, monkeypatch):
+    """Keep an idle session alive without swamping the device with polls."""
+    from unittest.mock import MagicMock
+
+    from custom_components.hholove import tuya_lan
+
+    now = 100.0
+    monkeypatch.setattr(tuya_lan, "monotonic", lambda: now)
+    device = MagicMock()
+    device.status.return_value = {"dps": {"108": "satnd_by"}}
+    device.heartbeat.return_value = None
+    device.receive.return_value = None
+    client = tuya_lan.LocalControl(hass, "test-entry", "test-box", None)
+    client._socket = device
+    assert client._read_status(device) == {"state": "satnd_by"}
+    now += 11
+    assert client._receive() is None
+    device.heartbeat.assert_not_called()
+
+    now += 1
+    device.receive.return_value = {"dps": {"117": "1manual_clean"}}
+    _, properties = client._receive()
+    assert properties == {"completion_of_cleaning": "1manual_clean"}
+    device.heartbeat.assert_called_once_with()
+
+    now += 1
+    device.receive.return_value = None
+    assert client._receive() is None
+    device.heartbeat.assert_called_once_with()
+    device.status.assert_called_once_with()
