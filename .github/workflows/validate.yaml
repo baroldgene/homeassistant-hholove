@@ -26,3 +26,58 @@ jobs:
         with:
           persist-credentials: false
       - uses: home-assistant/actions/hassfest@master
+
+  release:
+    name: Publish release
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [hacs, hassfest]
+    runs-on: ubuntu-latest
+    concurrency:
+      group: marketplace-release
+      queue: max
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-tags: true
+          persist-credentials: false
+      - name: Publish the manifest version
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(jq -er '.version' custom_components/hholove/manifest.json)
+          if [[ ! $version =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-beta\.[1-9][0-9]*)?$ ]]; then
+            echo "::error::Use a major.minor.patch-beta.N or major.minor.patch version in manifest.json."
+            exit 1
+          fi
+
+          if tagged_sha=$(git rev-parse --verify --quiet "refs/tags/$version^{commit}"); then
+            if [[ $tagged_sha != "$GITHUB_SHA" ]]; then
+              echo "::error::Tag $version already points to a different commit. Choose a new version."
+              exit 1
+            fi
+            if [[ $(gh release view "$version" --json isDraft --jq .isDraft 2>/dev/null) == false ]]; then
+              echo "Version $version is already published for this commit."
+              exit 0
+            fi
+          fi
+
+          stable_version=${version%%-*}
+          latest_stable=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
+          latest_flag=false
+          release_flags=()
+          if [[ $version != "$stable_version" ]]; then
+            release_flags+=(--prerelease)
+          fi
+          if [[ $stable_version != "$latest_stable" &&
+            $(printf '%s\n' "$stable_version" "$latest_stable" | sort -V | tail -1) == "$stable_version" ]]; then
+            release_flags+=(--notes-start-tag "$latest_stable")
+            if [[ $version == "$stable_version" ]]; then
+              latest_flag=true
+            fi
+          fi
+
+          gh release create "$version" --target "$GITHUB_SHA" --title "HHOLOVE $version" \
+            --generate-notes --latest="$latest_flag" "${release_flags[@]}"
